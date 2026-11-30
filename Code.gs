@@ -1412,7 +1412,36 @@ function doPost(e) {
   var body = {};
   try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
   catch (x) { body = (e && e.parameter) || {}; if (body.data) { try { body.data = JSON.parse(body.data); } catch (y) {} } }
+  if (body && body.action === 'backup_sync') return jsonOut_(handleBackupSync_(body));
   return jsonOut_(apiHandle_(body));
+}
+
+function handleBackupSync_(b) {
+  try {
+    var tid = String((b && b.tenant_id) || '').trim().toUpperCase();
+    if (!tid) return { ok:false, error:'tenant_id required' };
+    var t = tenantByCode_(tid, true);
+    if (!t || !t.spreadsheet_id) return { ok:true, skipped:true, reason:'No Google Sheet linked for backup' };
+    enterTenant_(t, 'supabase-sync');
+    var tblKey = String(b.table || '');
+    var tblMap = { bank_accounts:'banks', call_logs:'calls', collection_runs:'collections' };
+    var k = tblMap[tblKey] || tblKey;
+    if (b.op === 'delete' && b.id && TBL[k]) {
+      tblDelete('supabase-sync', k, b.id);
+      return { ok:true, op:'delete', table:k };
+    }
+    if (b.op === 'upsert' && b.data && TBL[k]) {
+      var rows = tblRead('supabase-sync', k);
+      var existing = (rows && rows.data || []).some(function(r){ return String(r.id) === String(b.id); });
+      if (existing) tblUpdate('supabase-sync', k, b.id, b.data);
+      else tblInsert('supabase-sync', k, b.data);
+      return { ok:true, op:'upsert', table:k };
+    }
+    addLog('supabase-sync', 'Backup Sync', String(b.op || 'snapshot') + ' ' + tblKey);
+    return { ok:true };
+  } catch (err) {
+    return { ok:false, error:String(err && err.message ? err.message : err) };
+  }
 }
 
 function apiHandle_(b) {
