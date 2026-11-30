@@ -2008,7 +2008,7 @@
           await afterMoneyWrite('payments');
           sbLog(tid, s.username, 'Bill Created', inv.invoice_number + (payId ? ' + Payment' : ''));
           return {
-            success: true, id: payId, invoice_id: inv.id, invoice_number: inv.invoice_number, total,
+            success: true, id: payId, receipt_number: payId ? (payObj.receipt_number || '') : '', invoice_id: inv.id, invoice_number: inv.invoice_number, total,
             customer_id: payObj.customer_id, new_customer: newCust,
             customer_phone: (custRow && custRow.phone) || '', customer_name: (custRow && custRow.full_name) || '', customer_email: (custRow && custRow.email) || '',
             message: 'Bill ' + inv.invoice_number + ' created' + (payId ? ' and payment recorded' : ' (no payment received yet)') + (newCust ? ' · new customer added' : '')
@@ -2429,16 +2429,47 @@
           return { success: true };
         }
         if (fn === 'getSettings') {
-          const { data } = await sb.from('tenant_settings').select('settings').eq('tenant_id', tid).maybeSingle();
-          return { success: true, data: (data && data.settings) || { company_name: s.companyName, business_type: s.businessType || 'general', phone_country_code: s.phoneCode || '91' } };
+          const [{ data: ts }, { data: tn }] = await Promise.all([
+            sb.from('tenant_settings').select('settings').eq('tenant_id', tid).maybeSingle(),
+            sb.from('tenants').select('company_name,business_type,phone,email,address').eq('tenant_id', tid).maybeSingle()
+          ]);
+          const st = (ts && ts.settings) || {};
+          const t = tn || {};
+          return {
+            success: true,
+            data: {
+              ...st,
+              company_name: st.company_name || t.company_name || s.companyName || '',
+              business_type: st.business_type || t.business_type || s.businessType || 'general',
+              whatsapp_number: st.whatsapp_number || t.phone || '',
+              support_phone: st.support_phone || t.phone || '',
+              company_email: st.company_email || t.email || '',
+              company_address: st.company_address || t.address || '',
+              currency: st.currency || 'INR',
+              phone_country_code: st.phone_country_code || s.phoneCode || '91',
+              invoice_prefix: st.invoice_prefix || 'INV',
+              late_fee_pct: st.late_fee_pct || '0',
+              signatory_name: st.signatory_name || 'Authorized Signatory',
+              receipt_color: st.receipt_color || '#5B2308',
+              company_logo: st.company_logo || '',
+              signature_img: st.signature_img || '',
+              wa_message_template: st.wa_message_template || ''
+            }
+          };
         }
         if (fn === 'saveSettings') {
-          const settingsObj = args[1] !== undefined ? args[1] : (args[0] || {});
+          const incoming = args[1] !== undefined ? args[1] : (args[0] || {});
+          const { data: existing } = await sb.from('tenant_settings').select('settings').eq('tenant_id', tid).maybeSingle();
+          const settingsObj = { ...((existing && existing.settings) || {}), ...incoming };
           const { error } = await sb.from('tenant_settings').upsert({ tenant_id: tid, settings: settingsObj, updated_at: new Date().toISOString() });
           if (error) return { success: false, message: error.message };
-          if (settingsObj.business_type || settingsObj.company_name) {
-            await sb.from('tenants').update({ business_type: settingsObj.business_type || s.businessType, company_name: settingsObj.company_name || s.companyName }).eq('tenant_id', tid);
-          }
+          const tUpd = {};
+          if (settingsObj.business_type) tUpd.business_type = settingsObj.business_type;
+          if (settingsObj.company_name) tUpd.company_name = settingsObj.company_name;
+          if (settingsObj.company_address !== undefined) tUpd.address = settingsObj.company_address;
+          if (settingsObj.company_email !== undefined) tUpd.email = settingsObj.company_email;
+          if (settingsObj.support_phone || settingsObj.whatsapp_number) tUpd.phone = settingsObj.support_phone || settingsObj.whatsapp_number;
+          if (Object.keys(tUpd).length) await sb.from('tenants').update(tUpd).eq('tenant_id', tid);
           return { success: true };
         }
         if (fn === 'getUserSettings') {
@@ -2550,16 +2581,67 @@
           const kind = args[1], id = args[2];
           const k = (kind === 'rcp' || kind === 'receipt') ? 'rcp' : 'inv';
           const tbl = k === 'rcp' ? 'payments' : 'invoices';
-          const { data: doc } = await sb.from(tbl).select('*').eq('tenant_id', tid).eq('id', id).maybeSingle();
+          const [{ data: doc }, { data: ts }, { data: tn }] = await Promise.all([
+            sb.from(tbl).select('*').eq('tenant_id', tid).eq('id', id).maybeSingle(),
+            sb.from('tenant_settings').select('settings').eq('tenant_id', tid).maybeSingle(),
+            sb.from('tenants').select('company_name,phone,email,address').eq('tenant_id', tid).maybeSingle()
+          ]);
           if (!doc) return { success: false, message: 'Document not found' };
-          const { data: cust } = await sb.from('customers').select('full_name,phone,current_balance').eq('tenant_id', tid).eq('id', doc.customer_id).maybeSingle();
+          const st = (ts && ts.settings) || {}, t = tn || {};
+          const [{ data: cust }, { data: linkedInv }] = await Promise.all([
+            sb.from('customers').select('full_name,customer_code,phone,email,address,previous_balance,current_balance').eq('tenant_id', tid).eq('id', doc.customer_id).maybeSingle(),
+            (k === 'rcp' && doc.invoice_id) ? sb.from('invoices').select('invoice_number,billing_month,amount,discount,tax,total,previous_balance,paid_amount,balance,due_date,items').eq('tenant_id', tid).eq('id', doc.invoice_id).maybeSingle() : Promise.resolve({ data: null })
+          ]);
+          const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+          const curBal = round2((cust && cust.current_balance) || 0);
+          const docAmt = round2(k === 'rcp' ? doc.amount : doc.total);
+          const prevBal = k === 'rcp'
+            ? round2(curBal + docAmt)
+            : round2(doc.previous_balance != null ? doc.previous_balance : Math.max(0, curBal - round2(doc.balance)));
           const link = 'https://crm.armedias.com/b?co=' + encodeURIComponent(tid) + '&k=' + k + '&id=' + id;
+          const parseItems = (raw) => { if (Array.isArray(raw)) return raw; if (!raw) return []; try { return JSON.parse(raw); } catch (e) { return []; } };
           return {
-            success: true, link, url: link,
-            invoice_number: doc.invoice_number || '', receipt_number: doc.receipt_number || '',
-            total: Number(doc.total || doc.amount || 0), due_date: doc.due_date ? String(doc.due_date).slice(0, 10) : '',
-            balance: Number((cust && cust.current_balance) || doc.balance || 0),
-            phone: (cust && cust.phone) || ''
+            success: true, kind: k, link, url: link,
+            invoice_number: (linkedInv && linkedInv.invoice_number) || doc.invoice_number || '',
+            receipt_number: doc.receipt_number || '',
+            doc_number: k === 'rcp' ? (doc.receipt_number || ('RCP-' + id)) : (doc.invoice_number || ('INV-' + id)),
+            date: String((k === 'rcp' ? doc.payment_date : (doc.created_at || doc.due_date)) || '').slice(0, 10),
+            due_date: doc.due_date ? String(doc.due_date).slice(0, 10) : (linkedInv && linkedInv.due_date ? String(linkedInv.due_date).slice(0, 10) : ''),
+            billing_month: (linkedInv && linkedInv.billing_month) || doc.billing_month || '',
+            payment_method: doc.payment_method || '',
+            reference_number: doc.reference_number || '',
+            collected_by: doc.collected_by || '',
+            amount: round2(doc.amount || 0),
+            discount: round2(k === 'rcp' ? ((linkedInv && linkedInv.discount) || 0) : (doc.discount || 0)),
+            tax: round2(k === 'rcp' ? ((linkedInv && linkedInv.tax) || 0) : (doc.tax || 0)),
+            total: round2(k === 'rcp' ? (doc.amount || 0) : (doc.total || doc.amount || 0)),
+            invoice_total: round2(linkedInv ? linkedInv.total : (doc.total || doc.amount || 0)),
+            paid_amount: round2(k === 'rcp' ? (doc.amount || 0) : (doc.paid_amount || 0)),
+            previous_balance: prevBal,
+            balance: curBal,
+            doc_balance: k === 'inv' ? round2(doc.balance || 0) : curBal,
+            items: parseItems(k === 'inv' ? doc.items : (linkedInv && linkedInv.items)),
+            phone: (cust && cust.phone) || '',
+            customer: {
+              full_name: (cust && cust.full_name) || 'Customer',
+              customer_code: (cust && cust.customer_code) || '',
+              phone: (cust && cust.phone) || '',
+              email: (cust && cust.email) || '',
+              address: (cust && cust.address) || '',
+              current_balance: curBal
+            },
+            company: {
+              name: st.company_name || t.company_name || s.companyName || 'Company',
+              address: st.company_address || t.address || '',
+              phone: st.support_phone || st.whatsapp_number || t.phone || '',
+              email: st.company_email || t.email || '',
+              currency: st.currency || 'INR',
+              signatory_name: st.signatory_name || 'Authorized Signatory',
+              receipt_color: st.receipt_color || '#5B2308',
+              company_logo: st.company_logo || '',
+              signature_img: st.signature_img || '',
+              wa_message_template: st.wa_message_template || ''
+            }
           };
         }
         if (fn === 'childRead') {
@@ -3782,7 +3864,25 @@
       const [form, setForm] = useState(null);
       const [saving, setSaving] = useState(false);
       const [busy, setBusy] = useState(false);
-      useEffect(() => { if (cfg && !form) setForm({ business_type:cfg.business_type || 'isp', company_name:cfg.company_name || '', whatsapp_number:cfg.whatsapp_number || '', support_phone:cfg.support_phone || '', currency:cfg.currency || 'INR', phone_country_code:cfg.phone_country_code || '91', invoice_prefix:cfg.invoice_prefix || 'INV', late_fee_pct:cfg.late_fee_pct || '0' }); }, [cfg]);
+      useEffect(() => {
+        if (cfg && !form) setForm({
+          business_type: cfg.business_type || 'isp',
+          company_name: cfg.company_name || '',
+          company_address: cfg.company_address || '',
+          company_email: cfg.company_email || '',
+          whatsapp_number: cfg.whatsapp_number || '',
+          support_phone: cfg.support_phone || '',
+          currency: cfg.currency || 'INR',
+          phone_country_code: cfg.phone_country_code || '91',
+          invoice_prefix: cfg.invoice_prefix || 'INV',
+          late_fee_pct: cfg.late_fee_pct || '0',
+          signatory_name: cfg.signatory_name || 'Authorized Signatory',
+          receipt_color: cfg.receipt_color || '#5B2308',
+          company_logo: cfg.company_logo || '',
+          signature_img: cfg.signature_img || '',
+          wa_message_template: cfg.wa_message_template || ''
+        });
+      }, [cfg]);
       if (!form) return (
         <div className="lte-card" style={{ marginBottom:20 }}>
           <div className="lte-card-head"><i className="fas fa-sliders"></i> Company / System Settings</div>
@@ -3790,28 +3890,100 @@
         </div>
       );
       const set = (k, v) => setForm({ ...form, [k]: v });
+      const pickSmallImg = (field, e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const r = new FileReader();
+        r.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            const maxW = 340, maxH = 140;
+            const sc = Math.min(1, maxW / img.width, maxH / img.height);
+            const cv = document.createElement('canvas');
+            cv.width = Math.max(1, Math.round(img.width * sc));
+            cv.height = Math.max(1, Math.round(img.height * sc));
+            cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+            set(field, cv.toDataURL('image/png'));
+          };
+          img.src = ev.target.result;
+        };
+        r.readAsDataURL(file);
+        e.target.value = '';
+      };
       const save = () => { setSaving(true); gsRun('saveSettings', currentUser, form).then(r => { setSaving(false); if (r && r.success) {
           if (form.business_type !== (cfg.business_type || 'isp')) { writeSession({ businessType: form.business_type }); Swal.fire({ icon:'success', title:'Saved', text:'Reloading with your new business type…', timer:1300, showConfirmButton:false }).then(() => window.location.reload()); return; }
-          PHONE_CC = String(form.phone_country_code || '91').replace(/\D/g, '') || '91'; writeSession({ phoneCode: PHONE_CC });
+          PHONE_CC = String(form.phone_country_code || '91').replace(/\D/g, '') || '91'; writeSession({ phoneCode: PHONE_CC, companyName: form.company_name || P.company });
+          P.company = form.company_name || P.company;
           Swal.fire({ icon:'success', title:'Saved', timer:1300, showConfirmButton:false }); mutate(); swrMutate('lookups'); } else Swal.fire({ icon:'error', title:'Error', text:(r && r.message) || 'Failed' }); }).catch(() => setSaving(false)); };
       const recalc = () => { setBusy(true); gsRun('recalcAllBalances', currentUser)
         .then(r => { Swal.fire({ icon:(r && r.success) ? 'success' : 'error', title:(r && r.success) ? 'Balances rebuilt' : 'Error', text:(r && r.message) || 'Failed', timer:(r && r.success) ? 1800 : undefined, showConfirmButton:!(r && r.success) });
           LEDGER_KEYS.forEach(k => swrMutate(k)); })
         .catch(e => Swal.fire({ icon:'error', title:'Error', text:e.message }))
         .finally(() => setBusy(false)); };
-      const fields = [ ['company_name','Company Name','fa-building'], ['whatsapp_number','WhatsApp Number','fa-comment-dots'], ['support_phone','Support Phone','fa-phone'], ['currency','Currency','fa-coins'], ['phone_country_code','WhatsApp Country Code (91 = India)','fa-globe'], ['invoice_prefix','Invoice Prefix','fa-hashtag'], ['late_fee_pct','Late Fee %','fa-percent'] ];
+      const fields = [ ['company_name','Company Name','fa-building'], ['whatsapp_number','WhatsApp Number','fa-comment-dots'], ['support_phone','Support Phone','fa-phone'], ['company_email','Company Email (on Receipts)','fa-envelope'], ['currency','Currency (INR / PKR / USD)','fa-coins'], ['phone_country_code','WhatsApp Country Code (91 = India)','fa-globe'], ['invoice_prefix','Invoice Prefix','fa-hashtag'], ['late_fee_pct','Late Fee %','fa-percent'], ['signatory_name','Signatory Label (e.g. Authorized Signatory)','fa-signature'] ];
+      const rcColors = ['#5B2308','#0D253F','#1570EF','#166534','#4B2A8C','#991B1B'];
       return (
         <div className="lte-card" style={{ marginBottom:20 }}>
-          <div className="lte-card-head"><i className="fas fa-sliders"></i> Company / System Settings</div>
+          <div className="lte-card-head"><i className="fas fa-sliders"></i> Company, Receipt Branding &amp; System Settings</div>
           <div className="lte-card-body">
             <div className="form-grid">
               <div className="form-group"><label><i className="fas fa-briefcase"></i> Type of Business</label>
                 <SearchableDropdown options={Object.keys(BIZ).map(k => ({ id:k, label:BIZ[k].label }))} value={form.business_type} onChange={(v) => set('business_type', v)} /></div>
               {fields.map(([k, l, ic]) => (
-                <div className="form-group" key={k}><label><i className={`fas ${ic}`}></i> {l}</label><input value={form[k]} onChange={(e) => set(k, e.target.value)} /></div>
+                <div className="form-group" key={k}><label><i className={`fas ${ic}`}></i> {l}</label><input value={form[k] || ''} onChange={(e) => set(k, e.target.value)} /></div>
               ))}
+              <div className="form-group" style={{ gridColumn:'1 / -1' }}>
+                <label><i className="fas fa-location-dot"></i> Company Address (shown on Receipts &amp; Invoices)</label>
+                <textarea rows="2" value={form.company_address || ''} onChange={(e) => set('company_address', e.target.value)} placeholder="Shop / Office Address, City, PIN" style={{ width:'100%', padding:'9px 11px', border:'1px solid var(--border-color)', borderRadius:8, fontFamily:'inherit', fontSize:13 }} />
+              </div>
             </div>
-            <div className="form-actions">
+
+            <div style={{ marginTop:14, padding:14, background:'var(--surface-muted, #f8fafc)', border:'1px solid var(--border-color, #e2e8f0)', borderRadius:10 }}>
+              <div style={{ fontWeight:700, fontSize:13.5, marginBottom:10, color:'var(--navy-primary)' }}><i className="fas fa-receipt"></i> Receipt &amp; Bill Image Styling</div>
+              <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(220px,1fr))', gap:14, alignItems:'start' }}>
+                <div>
+                  <label style={{ display:'block', fontSize:12, fontWeight:600, marginBottom:6 }}>Banner Color</label>
+                  <div style={{ display:'flex', gap:6, alignItems:'center', flexWrap:'wrap' }}>
+                    {rcColors.map(hex => (
+                      <button type="button" key={hex} onClick={() => set('receipt_color', hex)} title={hex}
+                        style={{ width:28, height:28, borderRadius:6, background:hex, border: form.receipt_color === hex ? '3px solid #000' : '1px solid #cbd5e1', cursor:'pointer' }} />
+                    ))}
+                    <input type="color" value={form.receipt_color || '#5B2308'} onChange={(e) => set('receipt_color', e.target.value)} style={{ width:36, height:28, padding:0, border:'none', cursor:'pointer' }} />
+                  </div>
+                </div>
+                <div>
+                  <label style={{ display:'block', fontSize:12, fontWeight:600, marginBottom:6 }}>Company Logo (for Receipts)</label>
+                  <div style={{ display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }}>
+                    <label className="btn btn-secondary btn-sm" style={{ cursor:'pointer', margin:0 }}>
+                      <i className="fas fa-upload"></i> Upload Logo
+                      <input type="file" accept="image/*" onChange={(e) => pickSmallImg('company_logo', e)} style={{ display:'none' }} />
+                    </label>
+                    {form.company_logo && <img src={form.company_logo} alt="Logo" style={{ maxHeight:36, maxWidth:100, borderRadius:4, border:'1px solid #e2e8f0', background:'#fff', padding:2 }} />}
+                    {form.company_logo && <button type="button" className="btn btn-secondary btn-sm" onClick={() => set('company_logo', '')}>Remove</button>}
+                  </div>
+                </div>
+                <div>
+                  <label style={{ display:'block', fontSize:12, fontWeight:600, marginBottom:6 }}>Authorized Signature Image (optional)</label>
+                  <div style={{ display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }}>
+                    <label className="btn btn-secondary btn-sm" style={{ cursor:'pointer', margin:0 }}>
+                      <i className="fas fa-pen-nib"></i> Upload Sign
+                      <input type="file" accept="image/*" onChange={(e) => pickSmallImg('signature_img', e)} style={{ display:'none' }} />
+                    </label>
+                    {form.signature_img && <img src={form.signature_img} alt="Sign" style={{ maxHeight:36, maxWidth:110, borderRadius:4, border:'1px solid #e2e8f0', background:'#fff', padding:2 }} />}
+                    {form.signature_img && <button type="button" className="btn btn-secondary btn-sm" onClick={() => set('signature_img', '')}>Remove</button>}
+                  </div>
+                </div>
+              </div>
+              <div style={{ marginTop:12 }}>
+                <label style={{ display:'block', fontSize:12, fontWeight:600, marginBottom:4 }}>Custom WhatsApp Receipt / Bill Message Template (optional — leave blank for default greeting)</label>
+                <textarea rows="4" value={form.wa_message_template || ''} onChange={(e) => set('wa_message_template', e.target.value)}
+                  placeholder={'Greetings from {company}\nWe are pleased to have you as a valuable customer. Please find the details of your transaction.\n\n{doc_type} : {number}\nAmount: {amount}\nBalance: {balance}\n\nThanks for doing business with us.\nRegards,\n{company}'}
+                  style={{ width:'100%', padding:'9px 11px', border:'1px solid var(--border-color)', borderRadius:8, fontFamily:'inherit', fontSize:12.5 }} />
+                <div style={{ fontSize:11, color:'#64748b', marginTop:4 }}>Placeholders: <code>{'{company}'}</code>, <code>{'{customer}'}</code>, <code>{'{doc_type}'}</code>, <code>{'{number}'}</code>, <code>{'{amount}'}</code>, <code>{'{balance}'}</code>, <code>{'{date}'}</code>, <code>{'{method}'}</code></div>
+              </div>
+            </div>
+
+            <div className="form-actions" style={{ marginTop:16 }}>
               <button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? <><i className="fas fa-spinner fa-spin"></i> Saving...</> : <><i className="fas fa-save"></i> Save Settings</>}</button>
               <button className="btn btn-secondary" disabled={busy} onClick={recalc} title="Rebuild every invoice balance and customer balance from scratch">
                 {busy ? <><i className="fas fa-spinner fa-spin"></i> Rebuilding…</> : <><i className="fas fa-scale-balanced"></i> Recalculate Balances</>}
@@ -4374,91 +4546,413 @@
     let PHONE_CC = '91';
     let WA = { enabled:false, auto:false };
     let CUR_PERMS = null, LK = null;
-    // ===== PDF on the click: built in memory on the server, never stored =====
+    // ===== Receipt & Bill PNG Image Generator + Editable WhatsApp Composer =====
     const b64ToFile = (b64, name) => { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new File([u], name, { type:'application/pdf' }); };
-    const savePdf = (file) => { const url = URL.createObjectURL(file), a = document.createElement('a'); a.href = url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000); };
-    // phones: share sheet with the PDF attached (pick WhatsApp) · computers: download the PDF + open WhatsApp with the message
-    const sharePdfWA = async (file, phone, msg) => {
-      try { if (navigator.canShare && navigator.canShare({ files:[file] })) { await navigator.share({ files:[file], text:msg }); return; } }
-      catch (e) { if (e && e.name === 'AbortError') return; }
-      savePdf(file);
-      window.open(waLink(phone, msg), '_blank');
-      Swal.fire({ toast:true, position:'top-end', icon:'info', title:'PDF downloaded — attach it in the WhatsApp chat', showConfirmButton:false, timer:5000 });
+    const saveBlobFile = (blob, name) => { const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000); };
+
+    const docCurrSym = (cur) => {
+      const c = String(cur || 'INR').toUpperCase();
+      if (c === 'INR' || c === '₹') return '₹';
+      if (c === 'PKR') return 'Rs';
+      if (c === 'USD') return '$';
+      if (c === 'EUR') return '€';
+      if (c === 'GBP') return '£';
+      if (c === 'AED') return 'AED';
+      return c;
     };
-    // kind: 'receipt' | 'invoice'. Every document has a permanent private link (rendered live — nothing stored).
-    // WhatsApp = message + link in one tap · Download PDF = file made on the click.
+    const fmtDocAmt = (v, cur) => {
+      const c = String(cur || 'INR').toUpperCase();
+      const loc = (c === 'INR' || c === 'PKR') ? 'en-IN' : 'en-US';
+      const n = Math.round((Number(v) || 0) * 100) / 100;
+      return docCurrSym(c) + ' ' + n.toLocaleString(loc, { minimumFractionDigits: n % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 });
+    };
+    const fmtDDMMYYYY = (s) => {
+      if (!s) return new Date().toLocaleDateString('en-GB');
+      const m = String(s).slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : String(s).slice(0, 10);
+    };
+    const inrWords = (num, cur) => {
+      const ones = ['','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'];
+      const tens = ['','','Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety'];
+      const below100 = (n) => n < 20 ? ones[n] : tens[Math.floor(n / 10)] + (n % 10 ? ' ' + ones[n % 10] : '');
+      const below1000 = (n) => (n >= 100 ? ones[Math.floor(n / 100)] + ' Hundred' + (n % 100 ? ' ' + below100(n % 100) : '') : below100(n));
+      const intToWords = (n) => {
+        n = Math.floor(Math.abs(Number(n) || 0));
+        if (n === 0) return 'Zero';
+        let parts = [];
+        if (n >= 10000000) { parts.push(intToWords(Math.floor(n / 10000000)) + ' Crore'); n %= 10000000; }
+        if (n >= 100000)   { parts.push(below100(Math.floor(n / 100000)) + ' Lakh'); n %= 100000; }
+        if (n >= 1000)     { parts.push(below100(Math.floor(n / 1000)) + ' Thousand'); n %= 1000; }
+        if (n > 0)         { parts.push(below1000(n)); }
+        return parts.join(' ').trim();
+      };
+      const c = String(cur || 'INR').toUpperCase();
+      const major = (c === 'USD') ? 'Dollars' : (c === 'EUR' ? 'Euros' : (c === 'AED' ? 'Dirhams' : 'Rupees'));
+      const minor = (c === 'USD' || c === 'EUR') ? 'Cents' : (c === 'AED' ? 'Fils' : 'Paise');
+      const total = Math.round(Math.abs(Number(num) || 0) * 100);
+      const w = Math.floor(total / 100), p = total % 100;
+      return intToWords(w) + ' ' + major + (p > 0 ? ' and ' + below100(p) + ' ' + minor : '') + ' only';
+    };
+
+    const loadCanvasImg = (src) => new Promise((resolve) => {
+      if (!src) return resolve(null);
+      const img = new Image();
+      if (!String(src).startsWith('data:')) img.crossOrigin = 'anonymous';
+      const t = setTimeout(() => resolve(null), 1500);
+      img.onload = () => { clearTimeout(t); resolve(img); };
+      img.onerror = () => { clearTimeout(t); resolve(null); };
+      img.src = src;
+    });
+
+    const wrapLines = (ctx, text, maxW) => {
+      const out = [];
+      String(text || '').split(/\r?\n/).forEach(para => {
+        const words = para.trim().split(/\s+/).filter(Boolean);
+        if (!words.length) return;
+        let line = words[0];
+        for (let i = 1; i < words.length; i++) {
+          const test = line + ' ' + words[i];
+          if (ctx.measureText(test).width <= maxW) line = test;
+          else { out.push(line); line = words[i]; }
+        }
+        out.push(line);
+      });
+      return out;
+    };
+
+    const renderDocPngBlob = async (kind, x) => {
+      const isInv = (kind === 'invoice' || kind === 'inv');
+      const co = (x && x.company) || {};
+      const cust = (x && x.customer) || {};
+      const cur = co.currency || 'INR';
+      const accent = co.receipt_color || '#5B2308';
+      const coName = co.name || P.company || 'Business';
+      const docNo = isInv ? (x.invoice_number || x.doc_number || '') : (x.receipt_number || x.doc_number || '');
+      const dateStr = fmtDDMMYYYY(x.date || x.due_date || new Date().toISOString().slice(0, 10));
+      const items = Array.isArray(x.items) ? x.items : [];
+
+      const [logoImg, sigImg] = await Promise.all([
+        loadCanvasImg(co.company_logo || ''),
+        loadCanvasImg(co.signature_img || '')
+      ]);
+
+      const W = 1000, scale = 2;
+      const mc = document.createElement('canvas').getContext('2d');
+      mc.font = '15px "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif';
+      const coAddrLines = co.address ? wrapLines(mc, co.address, 420) : [];
+      const custAddrLines = cust.address ? wrapLines(mc, cust.address, 520) : [];
+      const mainAmt = isInv ? (Number(x.total) || 0) : (Number(x.amount) || 0);
+      const wordsStr = inrWords(mainAmt, cur);
+      mc.font = '15px "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif';
+      const wordsLines = wrapLines(mc, wordsStr, 500);
+
+      const sumRows = [];
+      if (isInv) {
+        sumRows.push({ k: 'Sub Total', v: fmtDocAmt(x.amount, cur) });
+        if ((Number(x.previous_balance) || 0) > 0.009) sumRows.push({ k: 'Previous Balance', v: fmtDocAmt(x.previous_balance, cur) });
+        if ((Number(x.discount) || 0) > 0.009) sumRows.push({ k: 'Discount', v: '- ' + fmtDocAmt(x.discount, cur) });
+        if ((Number(x.tax) || 0) > 0.009) sumRows.push({ k: 'Tax / GST', v: fmtDocAmt(x.tax, cur) });
+        sumRows.push({ k: 'Total', v: fmtDocAmt(x.total, cur), hi: true });
+        sumRows.push({ k: 'Paid Amount', v: fmtDocAmt(x.paid_amount, cur) });
+        sumRows.push({ k: 'Balance Due', v: fmtDocAmt(x.doc_balance, cur) });
+      } else {
+        sumRows.push({ k: 'Received', v: fmtDocAmt(x.amount, cur) });
+        if ((Number(x.discount) || 0) > 0.009) sumRows.push({ k: 'Discount', v: fmtDocAmt(x.discount, cur) });
+        else if (x.payment_method) sumRows.push({ k: 'Payment Mode', v: String(x.payment_method).replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) });
+        sumRows.push({ k: 'Total', v: fmtDocAmt(x.amount, cur), hi: true });
+        sumRows.push({ k: 'Previous Balance', v: fmtDocAmt(x.previous_balance, cur) });
+        sumRows.push({ k: 'Current Balance', v: fmtDocAmt(x.balance, cur) });
+      }
+
+      const coInfoH = Math.max(coAddrLines.length * 22 + 28, (co.phone ? 46 : 0) + (co.email ? 46 : 0), 50);
+      const dividerY = 148 + coInfoH + 14;
+      const partyY = dividerY + 28;
+      const partyLeftH = 68 + (x.invoice_number && !isInv ? 24 : 0) + (isInv && x.due_date ? 24 : 0);
+      const partyRightH = 58 + custAddrLines.length * 22 + (cust.phone ? 26 : 0);
+      let cursorY = partyY + Math.max(partyLeftH, partyRightH) + 28;
+
+      const showItems = isInv && items.length > 0;
+      const itemsTableH = showItems ? (38 + items.length * 34 + 24) : 0;
+      cursorY += itemsTableH;
+
+      const botLeftH = 36 + wordsLines.length * 22 + 34 + 78 + 30;
+      const botRightH = sumRows.length * 38;
+      const H = Math.max(660, cursorY + Math.max(botLeftH, botRightH) + 44);
+
+      const cv = document.createElement('canvas');
+      cv.width = W * scale; cv.height = H * scale;
+      const ctx = cv.getContext('2d');
+      ctx.scale(scale, scale);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, W, H);
+
+      // Top banner
+      ctx.fillStyle = accent;
+      ctx.fillRect(18, 18, 470, 62);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 28px "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(isInv ? 'TAX INVOICE' : 'PAYMENT RECEIPT', 18 + 235, 18 + 32);
+
+      // Logo or monogram
+      if (logoImg) {
+        const sc = Math.min(140 / logoImg.width, 72 / logoImg.height, 1);
+        const lw = Math.round(logoImg.width * sc), lh = Math.round(logoImg.height * sc);
+        ctx.drawImage(logoImg, W - 28 - lw, 18 + Math.round((68 - lh) / 2), lw, lh);
+      } else {
+        const initials = coName.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || 'CR';
+        ctx.fillStyle = '#f1f5f9'; ctx.beginPath(); ctx.arc(W - 62, 52, 32, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = accent; ctx.font = 'bold 22px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(initials, W - 62, 53);
+      }
+
+      // Company Name
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#1e293b'; ctx.font = '600 28px "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif';
+      ctx.fillText(coName, 28, 126);
+
+      let yL = 160, yR = 160;
+      if (coAddrLines.length) {
+        ctx.fillStyle = '#64748b'; ctx.font = '14px "Segoe UI", sans-serif'; ctx.fillText('Address:', 28, yL); yL += 22;
+        ctx.fillStyle = '#111827'; ctx.font = '14.5px "Segoe UI", sans-serif';
+        coAddrLines.forEach(ln => { ctx.fillText(ln, 28, yL); yL += 21; });
+      }
+      if (co.phone) { ctx.fillStyle = '#64748b'; ctx.font = '14px "Segoe UI", sans-serif'; ctx.fillText('Phone:', 480, yR); yR += 20; ctx.fillStyle = '#111827'; ctx.font = '600 15px "Segoe UI", sans-serif'; ctx.fillText(String(co.phone), 480, yR); yR += 24; }
+      if (co.email) { ctx.fillStyle = '#64748b'; ctx.font = '14px "Segoe UI", sans-serif'; ctx.fillText('Email:', 480, yR); yR += 20; ctx.fillStyle = '#111827'; ctx.font = '600 15px "Segoe UI", sans-serif'; ctx.fillText(String(co.email), 480, yR); }
+
+      // Divider
+      ctx.strokeStyle = accent; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(18, dividerY); ctx.lineTo(W - 18, dividerY); ctx.stroke();
+
+      // Doc meta
+      let pLy = partyY + 6;
+      ctx.fillStyle = '#1e293b'; ctx.font = '600 20px "Segoe UI", sans-serif';
+      ctx.fillText((isInv ? 'Invoice No.: ' : 'Receipt No.: ') + docNo, 28, pLy); pLy += 34;
+      ctx.fillStyle = '#111827'; ctx.font = '15px "Segoe UI", sans-serif';
+      ctx.fillText('Date:', 28, pLy); ctx.textAlign = 'right'; ctx.fillText(dateStr, 290, pLy); ctx.textAlign = 'left';
+      if (isInv && x.due_date) { pLy += 24; ctx.fillStyle = '#475569'; ctx.fillText('Due Date:', 28, pLy); ctx.textAlign = 'right'; ctx.fillStyle = '#111827'; ctx.fillText(fmtDDMMYYYY(x.due_date), 290, pLy); ctx.textAlign = 'left'; }
+      else if (!isInv && x.invoice_number) { pLy += 24; ctx.fillStyle = '#475569'; ctx.fillText('Against Bill:', 28, pLy); ctx.textAlign = 'right'; ctx.fillStyle = '#111827'; ctx.fillText(String(x.invoice_number), 290, pLy); ctx.textAlign = 'left'; }
+
+      // Customer
+      let pRy = partyY + 4;
+      ctx.fillStyle = '#475569'; ctx.font = '18px "Segoe UI", sans-serif';
+      ctx.fillText(isInv ? 'Billed To:' : 'Received From:', 355, pRy); pRy += 28;
+      ctx.fillStyle = '#0f172a'; ctx.font = 'bold 16.5px "Segoe UI", sans-serif';
+      ctx.fillText(cust.full_name || 'Customer', 355, pRy); pRy += 23;
+      if (custAddrLines.length) { ctx.fillStyle = '#334155'; ctx.font = '14.5px "Segoe UI", sans-serif'; custAddrLines.forEach(ln => { ctx.fillText(ln, 355, pRy); pRy += 21; }); }
+      if (cust.phone) { ctx.fillStyle = '#1e293b'; ctx.font = '14.5px "Segoe UI", sans-serif'; ctx.fillText('Contact No.:  ' + cust.phone, 355, pRy); }
+
+      // Items table (invoices)
+      let curY = partyY + Math.max(partyLeftH, partyRightH) + 28;
+      if (showItems) {
+        const tx = 28, tw = W - 56;
+        ctx.fillStyle = accent; ctx.fillRect(tx, curY, tw, 34);
+        ctx.fillStyle = '#ffffff'; ctx.font = 'bold 13.5px "Segoe UI", sans-serif';
+        ctx.fillText('#', tx + 12, curY + 22); ctx.fillText('Item / Description', tx + 48, curY + 22);
+        ctx.textAlign = 'right'; ctx.fillText('Qty', tx + tw - 250, curY + 22); ctx.fillText('Rate', tx + tw - 135, curY + 22); ctx.fillText('Amount', tx + tw - 12, curY + 22); ctx.textAlign = 'left';
+        curY += 34;
+        items.forEach((it, idx) => {
+          ctx.fillStyle = idx % 2 === 1 ? '#f8fafc' : '#ffffff'; ctx.fillRect(tx, curY, tw, 32);
+          ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1; ctx.strokeRect(tx, curY, tw, 32);
+          ctx.fillStyle = '#0f172a'; ctx.font = '14px "Segoe UI", sans-serif';
+          ctx.fillText(String(idx + 1), tx + 12, curY + 21);
+          ctx.fillText(String(it.name || it.description || 'Item').slice(0, 46), tx + 48, curY + 21);
+          const qty = Number(it.qty) || 1, rate = Number(it.price) || 0;
+          ctx.textAlign = 'right'; ctx.fillText(String(qty), tx + tw - 250, curY + 21); ctx.fillText(fmtDocAmt(rate, cur), tx + tw - 135, curY + 21); ctx.fillText(fmtDocAmt(qty * rate, cur), tx + tw - 12, curY + 21); ctx.textAlign = 'left';
+          curY += 32;
+        });
+        curY += 24;
+      }
+
+      // Amount In Words + Signatory
+      let bLy = curY + 18;
+      ctx.fillStyle = '#334155'; ctx.font = '18px "Segoe UI", sans-serif'; ctx.fillText('Amount In Words', 28, bLy); bLy += 26;
+      ctx.fillStyle = '#0f172a'; ctx.font = '15px "Segoe UI", sans-serif';
+      wordsLines.forEach(ln => { ctx.fillText(ln, 28, bLy); bLy += 22; });
+      bLy += 20;
+      ctx.fillStyle = '#1e293b'; ctx.font = '15px "Segoe UI", sans-serif'; ctx.fillText('For : ' + coName, 28, bLy); bLy += 10;
+      if (sigImg) {
+        const ssc = Math.min(180 / sigImg.width, 60 / sigImg.height, 1);
+        const sw = Math.round(sigImg.width * ssc), sh = Math.round(sigImg.height * ssc);
+        ctx.drawImage(sigImg, 44, bLy + Math.round((62 - sh) / 2), sw, sh);
+      } else {
+        ctx.fillStyle = '#64748b'; ctx.font = 'italic 22px Georgia, serif';
+        ctx.fillText(coName.split(/\s+/)[0] || '', 55, bLy + 42);
+      }
+      bLy += 68;
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(28, bLy); ctx.lineTo(255, bLy); ctx.stroke();
+      bLy += 24;
+      ctx.fillStyle = '#0f172a'; ctx.font = 'bold 17px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(co.signatory_name || 'Authorized Signatory', 141, bLy); ctx.textAlign = 'left';
+
+      // Summary Table
+      const sx = 602, stw = W - 624, rowH = 38;
+      sumRows.forEach((r, idx) => {
+        const ry = curY + idx * rowH;
+        ctx.fillStyle = r.hi ? accent : '#ffffff'; ctx.fillRect(sx, ry, stw, rowH);
+        ctx.strokeStyle = r.hi ? accent : '#94a3b8'; ctx.lineWidth = 1; ctx.strokeRect(sx, ry, stw, rowH);
+        ctx.fillStyle = r.hi ? '#ffffff' : '#1e293b'; ctx.font = (r.hi ? 'bold ' : '') + '15.5px "Segoe UI", sans-serif';
+        ctx.fillText(r.k, sx + 12, ry + 24); ctx.textAlign = 'right'; ctx.fillText(r.v, sx + stw - 12, ry + 24); ctx.textAlign = 'left';
+      });
+
+      return new Promise((resolve) => cv.toBlob((blob) => resolve(blob), 'image/png'));
+    };
+
+    const buildWaDocMessage = (kind, x, includeLink) => {
+      const co = (x && x.company) || {};
+      const cust = (x && x.customer) || {};
+      const coName = co.name || P.company || 'Our Business';
+      const cur = (co.currency || 'INR').toUpperCase();
+      const sym = docCurrSym(cur);
+      const loc = (cur === 'INR' || cur === 'PKR') ? 'en-IN' : 'en-US';
+      const fmtAmt = (v) => { const n = Math.round((Number(v) || 0) * 100) / 100; return sym + ' ' + n.toLocaleString(loc, { minimumFractionDigits: n % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 }); };
+      const isRcp = (kind === 'receipt' || kind === 'rcp');
+      const docType = isRcp ? 'Payment-In' : 'Invoice';
+      const docNo = isRcp ? (x.receipt_number || x.doc_number || '') : (x.invoice_number || x.doc_number || '');
+      const mainAmt = fmtAmt(isRcp ? x.amount : x.total);
+      const remBal = fmtAmt(isRcp ? x.balance : x.doc_balance);
+      let msg = '';
+      if (co.wa_message_template && co.wa_message_template.trim()) {
+        msg = co.wa_message_template
+          .replace(/\{company\}/g, coName).replace(/\{customer\}/g, cust.full_name || 'Customer')
+          .replace(/\{doc_type\}/g, docType).replace(/\{number\}/g, docNo)
+          .replace(/\{amount\}/g, mainAmt).replace(/\{balance\}/g, remBal)
+          .replace(/\{date\}/g, fmtDDMMYYYY(x.date)).replace(/\{method\}/g, String(x.payment_method || '').replace(/_/g, ' '));
+      } else {
+        msg = [`Greetings from ${coName}`, `We are pleased to have you as a valuable customer. Please find the details of your transaction.`, ``,
+          `${docType} : ${docNo}` + (isRcp && x.invoice_number ? ` (Inv: ${x.invoice_number})` : ''),
+          isRcp ? `Received Amount: ${mainAmt}` : `Invoice Amount: ${mainAmt}`,
+          isRcp ? (Number(x.balance) > 0.009 ? `Remaining Balance: ${remBal}` : `Account Balance: ${sym} 0`) : (Number(x.doc_balance) > 0.009 ? `Balance Due: ${remBal}` : `Status: Paid`),
+          ``, `Thanks for doing business with us.`, `Regards,`, `${coName}`].join('\n');
+      }
+      if (includeLink && x.link) msg += `\n\nView copy: ${x.link}`;
+      return msg;
+    };
+
+    // Opens a live preview + editable WhatsApp composer with the PNG receipt/bill image
     const pdfToWhatsApp = (kind, id, phone, who, makeMsg, currentUser) => {
-      Swal.fire({ title:'Preparing…', allowOutsideClick:false, didOpen:() => Swal.showLoading() });
-      gsRun('docInfo', currentUser, kind, id).then(x => {
+      Swal.fire({ title:'Preparing image…', allowOutsideClick:false, didOpen:() => Swal.showLoading() });
+      gsRun('docInfo', currentUser, kind, id).then(async x => {
         if (!x || !x.success) return Swal.fire({ icon:'error', title:'Error', text:(x && x.message) || 'Failed' });
-        const msg = makeMsg(x), label = kind === 'receipt' ? 'Receipt' : 'Bill';
-        Swal.fire({ icon:'success', title:label + ' ready to send', html:'<div style="font-size:14px">Send to <b>' + esc(who) + '</b> with a link to view &amp; download the ' + label.toLowerCase() + '.</div>' +
-              '<div style="margin-top:8px;font-size:12px;word-break:break-all"><a href="' + esc(x.link) + '" target="_blank" rel="noopener">' + esc(x.link) + '</a></div>',
-            showCancelButton:true, showDenyButton:true, confirmButtonText:'<i class="fab fa-whatsapp"></i> Send on WhatsApp', confirmButtonColor:'#1e7e34',
-            denyButtonText:'<i class="fas fa-download"></i> Download PDF', denyButtonColor:'#3455b0', cancelButtonText:'Close' })
-          .then(res => {
-            if (res.isConfirmed) { if (telDigits(phone)) window.open(waLink(phone, msg), '_blank'); else Swal.fire({ icon:'info', title:'No phone number', text:'Add the customer\'s phone number first.' }); }
-            else if (res.isDenied) {
-              Swal.fire({ toast:true, position:'top-end', icon:'info', title:'Making PDF…', showConfirmButton:false, timer:2000 });
-              gsRun('pdfFile', currentUser, kind, id).then(f => { if (f && f.opened) return; if (f && f.success) savePdf(b64ToFile(f.b64, f.name)); else Swal.fire({ icon:'error', title:'Error', text:(f && f.message) || 'Failed' }); });
-            }
-          });
+        const blob = await renderDocPngBlob(kind, x);
+        const imgUrl = blob ? URL.createObjectURL(blob) : '';
+        const isRcp = (kind === 'receipt' || kind === 'rcp');
+        const label = isRcp ? 'Payment Receipt' : 'Invoice';
+        const fileName = (isRcp ? 'Receipt-' : 'Invoice-') + (x.doc_number || id).replace(/[^a-zA-Z0-9_-]/g, '') + '.png';
+        const pngFile = blob ? new File([blob], fileName, { type:'image/png' }) : null;
+        const canNativeShare = !!(pngFile && navigator.canShare && navigator.canShare({ files:[pngFile] }));
+        const defaultMsg = typeof makeMsg === 'function' ? makeMsg(x) : buildWaDocMessage(kind, x, false);
+        const html = `
+          <div style="text-align:left;font-size:13px">
+            <div style="margin-bottom:8px;color:#475569">Send <b>${esc(label)} ${esc(x.doc_number || '')}</b> to <b>${esc(who)}</b> — no risky links!</div>
+            ${imgUrl ? `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:8px;text-align:center;margin-bottom:10px">
+              <img src="${imgUrl}" alt="${esc(label)}" style="max-width:100%;max-height:240px;border-radius:6px;box-shadow:0 2px 10px rgba(0,0,0,0.08);display:inline-block" />
+            </div>` : ''}
+            <label style="display:block;font-weight:700;font-size:12px;color:#334155;margin-bottom:4px">WhatsApp Message (editable):</label>
+            <textarea id="waMsgBox" rows="7" style="width:100%;padding:9px 11px;border:1px solid #cbd5e1;border-radius:8px;font-family:inherit;font-size:12.5px;line-height:1.45;resize:vertical;color:#0f172a;background:#fff">${esc(defaultMsg)}</textarea>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;flex-wrap:wrap;gap:8px">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#64748b;cursor:pointer;margin:0">
+                <input type="checkbox" id="waIncLink" /> Include view link (optional)
+              </label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" id="waDlPng" style="border:1px solid #cbd5e1;background:#fff;color:#1e293b;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer"><i class="fas fa-download"></i> Save PNG</button>
+                <button type="button" id="waViewPdf" style="border:1px solid #cbd5e1;background:#fff;color:#1e293b;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer"><i class="fas fa-print"></i> Print / PDF</button>
+              </div>
+            </div>
+            <div style="margin-top:8px;padding:7px 10px;border-radius:7px;background:#ecfdf3;color:#166534;font-size:11.5px">
+              <i class="fas fa-lightbulb"></i> ${canNativeShare ? 'Tap Send below to attach the PNG directly in WhatsApp.' : 'Clicking Send copies this Receipt Image & opens WhatsApp — press <b>Ctrl+V</b> (Mac: <b>Cmd+V</b>) in chat to paste the image with your message!'}
+            </div>
+          </div>`;
+        Swal.fire({
+          title: label + ' ready', width: 640, html,
+          showCancelButton: true, showDenyButton: canNativeShare,
+          confirmButtonText: canNativeShare ? '<i class="fab fa-whatsapp"></i> Share Image & Text' : '<i class="fab fa-whatsapp"></i> Copy Image & Open WhatsApp',
+          confirmButtonColor: '#1e7e34', denyButtonText: '<i class="fab fa-whatsapp"></i> Open Chat Only', denyButtonColor: '#1570EF', cancelButtonText: 'Close',
+          didOpen: () => {
+            const box = document.getElementById('waMsgBox'), chk = document.getElementById('waIncLink');
+            if (chk && box && x.link) chk.addEventListener('change', () => {
+              const suffix = '\n\nView copy: ' + x.link;
+              if (chk.checked) { if (!box.value.includes(x.link)) box.value = box.value.trimEnd() + suffix; }
+              else box.value = box.value.replace(new RegExp('\\n*View copy:\\s*' + escapeRegex(x.link), 'g'), '');
+            });
+            const dl = document.getElementById('waDlPng');
+            if (dl && blob) dl.addEventListener('click', () => saveBlobFile(blob, fileName));
+            const pdf = document.getElementById('waViewPdf');
+            if (pdf) pdf.addEventListener('click', () => window.open(x.link, '_blank'));
+          },
+          preConfirm: () => {
+            const msg = (document.getElementById('waMsgBox') || {}).value || '';
+            if (!canNativeShare && !telDigits(phone)) { Swal.showValidationMessage('Customer has no phone number on file.'); return false; }
+            return msg;
+          }
+        }).then(async res => {
+          if (imgUrl) setTimeout(() => URL.revokeObjectURL(imgUrl), 2000);
+          if (res.isDenied) { const msg = (document.getElementById('waMsgBox') || {}).value || defaultMsg; if (telDigits(phone)) window.open(waLink(phone, msg), '_blank'); return; }
+          if (!res.isConfirmed) return;
+          const editedMsg = res.value || defaultMsg;
+          if (canNativeShare) { try { await navigator.share({ files:[pngFile], text:editedMsg }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+          if (blob && navigator.clipboard && window.ClipboardItem) { try { navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); } catch (e) {} }
+          window.open(waLink(phone, editedMsg), '_blank');
+          Swal.fire({ toast:true, position:'top-end', icon:'success', title:'Receipt image copied — press Ctrl+V / Cmd+V in WhatsApp!', showConfirmButton:false, timer:5500 });
+        });
       }).catch(err => Swal.fire({ icon:'error', title:'Error', text:err.message }));
     };
 
-    // payment receipt → WhatsApp: PDF via official API if connected, otherwise share/download the PDF made on the click
+    // payment receipt → WhatsApp: official API if connected, otherwise Receipt Image + editable message
     const sendReceiptWA = (row, currentUser, lk) => {
       const phone = custPhone(lk, row.customer_id), name = custName(lk, row.customer_id);
       if (!telDigits(phone)) { Swal.fire({ icon:'info', title:'No phone number', text:'This customer has no phone number on file.' }); return; }
       if (WA.enabled) {
-        Swal.fire({ icon:'question', title:'Send receipt ' + row.receipt_number + '?', text:'A PDF receipt is sent to ' + name + ' through your WhatsApp Business number.', showCancelButton:true, confirmButtonText:'Send', confirmButtonColor:'#1e7e34' })
+        Swal.fire({ icon:'question', title:'Send receipt ' + row.receipt_number + '?', text:'A receipt image will be sent to ' + name + ' through your WhatsApp Business number.', showCancelButton:true, confirmButtonText:'Send', confirmButtonColor:'#1e7e34' })
           .then(res => { if (!res.isConfirmed) return;
             Swal.fire({ toast:true, position:'top-end', icon:'info', title:'Sending receipt…', showConfirmButton:false, timer:2500 });
             gsRun('sendReceiptWhatsApp', currentUser, row.id).then(x => Swal.fire({ icon:(x && x.success) ? 'success' : 'warning', title:(x && x.success) ? 'Sent' : 'Not sent', text:(x && x.message) || 'Failed', timer:(x && x.success) ? 2200 : undefined, showConfirmButton:!(x && x.success) })); });
         return;
       }
-      pdfToWhatsApp('receipt', row.id, phone, name, (x) => {
-        const bal = Number(x.balance) || 0, d = String(row.payment_date || '').slice(0, 10);
-        return [`Dear ${name},`, `Thank you! We have received your payment.`, ``,
-          `Receipt: ${row.receipt_number}`, d ? `Date: ${d}` : '', `Amount: ${fmtMoney(row.amount)} (${String(row.payment_method || '').replace(/_/g, ' ')})`,
-          x.invoice_number ? `Against bill: ${x.invoice_number}` : '', bal > 0.009 ? `Balance remaining: ${fmtMoney(bal)}` : `Your account is now clear.`, ``,
-          `View / download your receipt: ${x.link}`, `— ${P.company || ''}`].filter(l => l !== null).filter((l, i, a) => !(l === '' && (i === 0 || a[i - 1] === ''))).join('\n');
-      }, currentUser);
-    };   // official WhatsApp API status for this company (from lookups)
-    // after a NEW invoice is saved: ASK whether to send the bill on WhatsApp (sends without asking only if the company ticked auto-send).
-    // Returns true when it showed its own popup (so the caller skips its "Saved" toast).
+      pdfToWhatsApp('receipt', row.id, phone, name, null, currentUser);
+    };
+    // after a NEW invoice or payment is saved: ask whether to send Receipt / Bill Image on WhatsApp.
     const autoSendBill = (module, r, currentUser, form, lk) => {
       if (!r || !r.success) return false;
+      const isPayWithId = (module === 'payments' && r.id);
+      const docKind = isPayWithId ? 'receipt' : 'invoice';
+      const docId = isPayWithId ? r.id : (module === 'invoices' ? r.id : (module === 'payments' ? r.invoice_id : null));
+      if (!docId) return false;
       const invId = module === 'invoices' ? r.id : (module === 'payments' ? r.invoice_id : null);
-      if (!invId) return false;
       const custEmail = r.customer_email || (((lk && lk.customers) || []).find(o => String(o.id) === String((form || {}).customer_id)) || {}).email || '';
       const viaEmail = () => {
+        if (!invId) return;
         Swal.fire({ toast:true, position:'top-end', icon:'info', title:'Emailing bill…', showConfirmButton:false, timer:2500 });
         gsRun('sendInvoiceEmail', currentUser, invId).then(x => Swal.fire({ toast:true, position:'top-end', icon:(x && x.success) ? 'success' : 'warning', title:(x && x.message) || 'Email failed', showConfirmButton:!(x && x.success), timer:(x && x.success) ? 3000 : undefined }));
       };
       const viaApi = () => {
-        Swal.fire({ toast:true, position:'top-end', icon:'info', title:'Sending bill on WhatsApp…', showConfirmButton:false, timer:2500 });
-        gsRun('sendInvoiceWhatsApp', currentUser, invId).then(x => Swal.fire({ toast:true, position:'top-end', icon:(x && x.success) ? 'success' : 'warning', title:(x && x.message) || 'WhatsApp failed', showConfirmButton:!(x && x.success), timer:(x && x.success) ? 3000 : undefined }));
+        Swal.fire({ toast:true, position:'top-end', icon:'info', title:'Sending on WhatsApp…', showConfirmButton:false, timer:2500 });
+        const apiFn = isPayWithId ? 'sendReceiptWhatsApp' : 'sendInvoiceWhatsApp';
+        gsRun(apiFn, currentUser, docId).then(x => Swal.fire({ toast:true, position:'top-end', icon:(x && x.success) ? 'success' : 'warning', title:(x && x.message) || 'WhatsApp failed', showConfirmButton:!(x && x.success), timer:(x && x.success) ? 3000 : undefined }));
       };
       if (WA.enabled && WA.auto) { viaApi(); return true; }
       const f = form || {}, phone = r.customer_phone || custPhone(lk, f.customer_id), cname = r.customer_name || custName(lk, f.customer_id);
-      const total = r.total != null ? r.total : num0(f.amount) - num0(f.discount) + num0(f.tax);
-      const invNo = r.invoice_number || ('INV-' + String(invId).padStart(5, '0'));
-      Swal.fire({ icon:'success', title:(module === 'payments' ? r.message : 'Invoice saved'), text:'Send bill ' + invNo + ' (' + fmtMoney(total) + ') to the customer?', showCancelButton:true,
-          showDenyButton: !!custEmail, denyButtonText:'<i class="fas fa-envelope"></i> Email', denyButtonColor:'#3455b0',
-          confirmButtonText:'<i class="fab fa-whatsapp"></i> WhatsApp', cancelButtonText:'Not now', confirmButtonColor:'#1e7e34',
-          footer: (WA.enabled ? 'WhatsApp: PDF bill through your WhatsApp Business number' : 'WhatsApp opens with the bill details') + (custEmail ? ' · Email: PDF bill to ' + esc(custEmail) : ' · Add the customer\'s email to send bills by email') })
+      const amtShown = isPayWithId ? (f.amount || (r.data && r.data.amount) || r.total || 0) : (r.total != null ? r.total : num0(f.amount) - num0(f.discount) + num0(f.tax));
+      const docNo = isPayWithId
+        ? (r.receipt_number || (r.data && r.data.receipt_number) || ('RCP-' + docId))
+        : (r.invoice_number || (r.data && r.data.invoice_number) || ('INV-' + String(docId).padStart(5, '0')));
+      Swal.fire({ icon:'success', title:(module === 'payments' ? (r.message || 'Payment recorded') : 'Invoice saved'),
+          text:`Send ${isPayWithId ? 'payment receipt' : 'bill'} ${docNo} (${fmtMoney(amtShown)}) to ${cname}?`, showCancelButton:true,
+          showDenyButton: !!(custEmail && invId), denyButtonText:'<i class="fas fa-envelope"></i> Email', denyButtonColor:'#3455b0',
+          confirmButtonText:'<i class="fab fa-whatsapp"></i> Send Receipt Image', cancelButtonText:'Not now', confirmButtonColor:'#1e7e34',
+          footer: (WA.enabled ? 'WhatsApp Business API connected' : 'Generates receipt PNG image + editable message (no unsafe links)') + (custEmail && invId ? ' · Email: PDF bill to ' + esc(custEmail) : '') })
         .then(res => {
           if (res.isDenied) return viaEmail();
           if (!res.isConfirmed) return;
           if (WA.enabled) return viaApi();
           if (!telDigits(phone)) return Swal.fire({ icon:'info', title:'No phone number', text:'This customer has no phone number on file.' });
-          pdfToWhatsApp('invoice', invId, phone, cname, (x) => [`Dear ${cname},`, ``,
-            `Your bill ${x.invoice_number} for ${fmtMoney(x.total)} is ready${x.due_date ? ' (due ' + x.due_date + ')' : ''}.`, `View / download your bill: ${x.link}`, ``,
-            `Thank you for your business — ${P.company || ''}`].join('\n'), currentUser);
+          pdfToWhatsApp(docKind, docId, phone, cname, null, currentUser);
         });
       return true;
     };
+
     const cityOptions = (form) => (!form || !form.country || form.country === 'India') ? INDIA_CITIES : [];
 
     // ============== Entity enums + module config ==============
@@ -4589,7 +5083,7 @@
           {k:'remind', icon:'fa-whatsapp', label:'Send Reminder', type:'wa', phone:(r,lk)=>custPhone(lk,r.customer_id), msg:(r,lk)=>`Dear ${custName(lk,r.customer_id)}, invoice ${r.invoice_number} (${r.billing_month}) — previous balance ${fmtMoney(r.previous_balance)}, this month ${fmtMoney(r.total)}, payable now ${fmtMoney(r.balance)}, due ${String(r.due_date||'').slice(0,10)}. Kindly clear it ${P.dun}. Thank you.`, when:r=>(Number(r.balance)||0)>0.009},
           {k:'wasend', icon:'fa-paper-plane', label:'Send bill on WhatsApp (API)', type:'fn', fn:'sendInvoiceWhatsApp', args:r=>[r.id], when:()=>WA.enabled, confirm:'Send this bill to the customer on WhatsApp?', confirmText:'A PDF bill is sent through your WhatsApp Business number.', gate:{page:'invoices',perm:'v'}},
           {k:'mailbill', icon:'fa-envelope', label:'Email bill (PDF)', type:'fn', fn:'sendInvoiceEmail', args:r=>[r.id], when:r=>!!((((LK && LK.customers) || []).find(o => String(o.id) === String(r.customer_id)) || {}).email), confirm:'Email this bill to the customer?', gate:{page:'invoices',perm:'v'}},
-          {k:'pdfbill', icon:'fa-file-pdf', label:'Bill PDF — download / send on WhatsApp', type:'billpdf'},
+          {k:'pdfbill', icon:'fa-file-image', label:'Send Bill Image / PNG on WhatsApp', type:'billpdf'},
           {k:'print', icon:'fa-print', label:'Print Invoice', type:'print', doc:'invoice'}
         ]
       },
@@ -4601,7 +5095,7 @@
           {label:'Bank/UPI/Card', icon:'fa-mobile-screen', color:'ib-blue', calc:r=>fmtMoney(r.filter(x=>['upi','card','easypaisa','jazzcash','bank_transfer'].indexOf(x.payment_method)!==-1).reduce((s,x)=>s+(Number(x.amount)||0),0))}
         ],
         actions:[
-          {k:'wa', icon:'fa-whatsapp', label:'Send receipt (PDF) on WhatsApp', primary:true, type:'receipt'},
+          {k:'wa', icon:'fa-whatsapp', label:'Send Receipt Image on WhatsApp', primary:true, type:'receipt'},
           {k:'print', icon:'fa-print', label:'Print Receipt', type:'print', doc:'receipt'}
         ]
       },
@@ -5325,7 +5819,7 @@
         if (a.type === 'form') { setQuickForm({ module: a.module, initial: a.prefill ? a.prefill(row, lk) : {} }); return; }
         if (a.type === 'print') { printDoc(a.doc, row, lk); return; }
         if (a.type === 'receipt') { sendReceiptWA(row, currentUser, lk); return; }
-        if (a.type === 'billpdf') { const nm = custName(lk, row.customer_id); pdfToWhatsApp('invoice', row.id, custPhone(lk, row.customer_id), nm, (x) => [`Dear ${nm},`, ``, `Your bill ${x.invoice_number} for ${fmtMoney(x.total)} is ready${x.due_date ? ' (due ' + x.due_date + ')' : ''}.`, `View / download your bill: ${x.link}`, ``, `Thank you for your business — ${P.company || ''}`].join('\n'), currentUser); return; }
+        if (a.type === 'billpdf') { const nm = custName(lk, row.customer_id); pdfToWhatsApp('invoice', row.id, custPhone(lk, row.customer_id), nm, null, currentUser); return; }
         if (a.type === 'set') {
           const apply = () => {
             mutate(d => (d && d.data) ? { ...d, data: d.data.map(x => String(x.id) === String(row.id) ? { ...x, [a.field]: a.value } : x) } : d, false);

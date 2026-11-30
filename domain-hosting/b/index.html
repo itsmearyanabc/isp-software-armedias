@@ -10,28 +10,61 @@
   <script src="/config.js"></script>
   <style>
     * { box-sizing:border-box; margin:0; padding:0; }
-    body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:#F5F7FA; color:#0F172A; padding:24px 16px; }
-    .card { max-width:680px; margin:0 auto; background:#fff; border:1px solid #E2E8F0; border-radius:14px; padding:28px; box-shadow:0 8px 30px rgba(13,37,63,0.08); }
-    .top { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; border-bottom:2px solid #0D253F; padding-bottom:16px; margin-bottom:20px; }
-    .brand { display:flex; align-items:center; gap:10px; }
-    .brand img { width:40px; height:40px; border-radius:8px; }
-    .brand h1 { font-size:20px; color:#0D253F; }
-    .badge { display:inline-block; padding:4px 12px; border-radius:999px; font-size:12px; font-weight:700; background:#EFF6FF; color:#1570EF; }
-    .badge.ok { background:#ECFDF3; color:#16A34A; }
-    .grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:20px; font-size:14px; }
-    .box { background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:12px 14px; }
-    .box small { display:block; color:#64748B; font-size:11px; text-transform:uppercase; font-weight:700; margin-bottom:4px; }
-    .amt { font-size:28px; font-weight:800; color:#0D253F; margin:12px 0; }
-    .actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:20px; }
+    body { font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,sans-serif; background:#F5F7FA; color:#0F172A; padding:24px 16px; }
+    .receipt { max-width:760px; margin:0 auto; background:#fff; border:1px solid #E2E8F0; border-radius:4px; padding:0; box-shadow:0 4px 24px rgba(13,37,63,0.08); }
+    .banner { padding:14px 24px; color:#fff; font-size:26px; font-weight:800; letter-spacing:.5px; display:flex; justify-content:space-between; align-items:center; border-radius:4px 4px 0 0; }
+    .banner-logo { max-height:54px; max-width:120px; border-radius:4px; }
+    .co-section { padding:16px 24px 10px; }
+    .co-name { font-size:24px; font-weight:700; color:#1e293b; margin-bottom:6px; }
+    .co-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; font-size:13.5px; color:#334155; }
+    .co-grid small { display:block; color:#94a3b8; font-size:11.5px; font-weight:600; text-transform:uppercase; margin-bottom:2px; }
+    .divider { border:none; border-top:2.5px solid #5B2308; margin:0 24px; }
+    .meta-row { display:grid; grid-template-columns:1fr 1fr; gap:14px; padding:14px 24px; font-size:14px; }
+    .meta-left .doc-no { font-size:18px; font-weight:700; color:#1e293b; margin-bottom:6px; }
+    .meta-left div { margin-bottom:4px; color:#334155; }
+    .meta-right { }
+    .meta-right .label { color:#64748b; font-size:14.5px; font-weight:500; margin-bottom:4px; }
+    .meta-right .cust-name { font-weight:700; font-size:16px; color:#0f172a; margin-bottom:4px; }
+    .meta-right .cust-detail { color:#334155; font-size:13.5px; margin-bottom:3px; }
+    .items-table { width:calc(100% - 48px); margin:8px 24px; border-collapse:collapse; font-size:13.5px; }
+    .items-table thead th { padding:8px 10px; text-align:left; font-weight:700; font-size:12px; text-transform:uppercase; letter-spacing:.3px; color:#fff; }
+    .items-table tbody td { padding:7px 10px; border-bottom:1px solid #e2e8f0; }
+    .items-table tbody tr:nth-child(even) td { background:#f8fafc; }
+    .r { text-align:right; }
+    .bottom-grid { display:grid; grid-template-columns:1fr 1fr; gap:24px; padding:18px 24px 24px; }
+    .amount-words { font-size:15px; color:#334155; margin-bottom:12px; }
+    .amount-words .title { font-size:17px; color:#334155; font-weight:600; margin-bottom:6px; }
+    .for-co { font-size:14px; color:#1e293b; margin-top:14px; }
+    .signatory { margin-top:46px; border-top:1.5px solid #cbd5e1; display:inline-block; padding-top:6px; font-weight:700; font-size:15px; color:#0f172a; }
+    .summary-tbl { width:100%; border-collapse:collapse; font-size:14.5px; }
+    .summary-tbl td { padding:10px 12px; border:1px solid #94a3b8; color:#1e293b; }
+    .summary-tbl .hi td { color:#fff; font-weight:700; }
+    .amt-big { font-size:28px; font-weight:800; color:#0f172a; }
+    .actions { display:flex; gap:10px; flex-wrap:wrap; padding:0 24px 20px; }
     .btn { border:none; border-radius:9px; padding:11px 18px; font-weight:700; font-size:14px; cursor:pointer; background:#1570EF; color:#fff; }
     .btn.sec { background:#0D253F; }
-    @media print { body { background:#fff; padding:0; } .card { border:none; box-shadow:none; } .actions { display:none; } }
+    .btn.wa { background:#1e7e34; }
+    @media print { body { background:#fff; padding:0; } .receipt { border:none; box-shadow:none; } .actions { display:none; } }
+    @media (max-width:600px) { .meta-row, .co-grid, .bottom-grid { grid-template-columns:1fr; } }
     iframe { position:fixed; inset:0; width:100%; height:100%; border:0; }
   </style>
 </head>
 <body>
   <div id="out"><p style="text-align:center;color:#64748B;padding:40px">Loading document…</p></div>
   <script>
+    var inrWords = function(num) {
+      var ones=['','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'];
+      var tens=['','','Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety'];
+      var b100=function(n){return n<20?ones[n]:tens[Math.floor(n/10)]+(n%10?' '+ones[n%10]:'');};
+      var b1k=function(n){return n>=100?ones[Math.floor(n/100)]+' Hundred'+(n%100?' '+b100(n%100):''):b100(n);};
+      var toW=function(n){n=Math.floor(Math.abs(n||0));if(!n)return 'Zero';var p=[];if(n>=1e7){p.push(toW(Math.floor(n/1e7))+' Crore');n%=1e7;}if(n>=1e5){p.push(b100(Math.floor(n/1e5))+' Lakh');n%=1e5;}if(n>=1e3){p.push(b100(Math.floor(n/1e3))+' Thousand');n%=1e3;}if(n>0)p.push(b1k(n));return p.join(' ');};
+      var t=Math.round(Math.abs(Number(num)||0)*100),w=Math.floor(t/100),p=t%100;
+      return toW(w)+' Rupees'+(p>0?' and '+b100(p)+' Paise':'')+' only';
+    };
+    var esc=function(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');};
+    var fmtDocAmt=function(v){var n=Math.round((Number(v)||0)*100)/100;return '₹ '+n.toLocaleString('en-IN',{minimumFractionDigits:n%1===0?0:2,maximumFractionDigits:2});};
+    var fmtDate=function(s){if(!s)return '';var m=String(s).slice(0,10).match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?m[3]+'/'+m[2]+'/'+m[1]:String(s).slice(0,10);};
+
     (async function () {
       var q = new URLSearchParams(location.search);
       var co = q.get('co') || '', k = q.get('k') || '', id = q.get('id') || '', s = q.get('s') || '';
@@ -41,17 +74,91 @@
           var sb = window.supabase.createClient(window.ARMEDIAS_SUPABASE_URL, window.ARMEDIAS_SUPABASE_KEY);
           var res = await sb.rpc('get_public_doc', { p_co: co, p_kind: k, p_id: Number(id) });
           if (res.data && res.data.success) {
-            var d = res.data, doc = d.doc || {}, cust = d.customer || {}, coInfo = d.company || {};
+            var d = res.data, doc = d.doc || {}, cust = d.customer || {}, coInfo = d.company || {}, st = coInfo.settings || {};
             var isInv = d.kind === 'inv';
-            out.innerHTML = '<div class="card">' +
-              '<div class="top"><div class="brand"><img src="/logo.png" alt=""><div><h1>' + (coInfo.name || co) + '</h1><small style="color:#64748B">' + (coInfo.phone || '') + '</small></div></div>' +
-              '<span class="badge ' + (isInv && doc.status === 'paid' || !isInv ? 'ok' : '') + '">' + (isInv ? (doc.invoice_number || 'INVOICE') : (doc.receipt_number || 'RECEIPT')) + '</span></div>' +
-              '<div class="grid"><div class="box"><small>Customer</small><b>' + (cust.full_name || 'Customer') + '</b><br>' + (cust.phone || '') + '<br>' + (cust.address || '') + '</div>' +
-              '<div class="box"><small>' + (isInv ? 'Billing Month & Due Date' : 'Payment Date & Method') + '</small><b>' + (isInv ? (doc.billing_month || '-') : (doc.payment_date || '-')) + '</b><br>' + (isInv ? ('Due: ' + (doc.due_date || '-')) : ('Method: ' + (doc.payment_method || 'cash'))) + '</div></div>' +
-              '<div class="box"><small>' + (isInv ? 'Total Amount' : 'Amount Paid') + '</small><div class="amt">₹' + Number(isInv ? doc.total : doc.amount || 0).toLocaleString('en-IN') + '</div>' +
-              (isInv ? ('<div>Paid: ₹' + Number(doc.paid_amount || 0).toLocaleString('en-IN') + ' · <b>Balance Due: ₹' + Number(doc.balance || 0).toLocaleString('en-IN') + '</b></div>') : ('<div>Remaining Balance: <b>₹' + Number(cust.current_balance || 0).toLocaleString('en-IN') + '</b></div>')) +
+            var accent = st.receipt_color || '#5B2308';
+            var coName = esc(st.company_name || coInfo.name || co);
+            var coAddr = esc(st.company_address || coInfo.address || '');
+            var coPhone = esc(st.support_phone || st.whatsapp_number || coInfo.phone || '');
+            var coEmail = esc(st.company_email || '');
+            var sigName = esc(st.signatory_name || 'Authorized Signatory');
+            var docNo = isInv ? (doc.invoice_number || 'INV') : (doc.receipt_number || 'RCP');
+            var dateStr = fmtDate(isInv ? (doc.created_at || doc.due_date) : doc.payment_date);
+            var mainAmt = isInv ? (Number(doc.total)||0) : (Number(doc.amount)||0);
+            var wordsStr = inrWords(mainAmt);
+
+            // Build items table for invoices
+            var itemsHtml = '';
+            if (isInv) {
+              var items = []; try { items = Array.isArray(doc.items) ? doc.items : JSON.parse(doc.items || '[]'); } catch(e) {}
+              if (items.length) {
+                itemsHtml = '<table class="items-table"><thead><tr style="background:'+accent+'"><th>#</th><th>Item / Description</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amount</th></tr></thead><tbody>';
+                items.forEach(function(it, idx) {
+                  var qty=Number(it.qty)||1, rate=Number(it.price)||0;
+                  itemsHtml += '<tr><td>'+(idx+1)+'</td><td>'+esc(it.name||it.description||'Item')+'</td><td class="r">'+qty+'</td><td class="r">'+fmtDocAmt(rate)+'</td><td class="r">'+fmtDocAmt(qty*rate)+'</td></tr>';
+                });
+                itemsHtml += '</tbody></table>';
+              }
+            }
+
+            // Build summary rows
+            var sumHtml = '';
+            if (isInv) {
+              sumHtml += '<tr><td>Sub Total</td><td class="r">'+fmtDocAmt(doc.amount)+'</td></tr>';
+              if ((Number(doc.previous_balance)||0)>0.009) sumHtml += '<tr><td>Previous Balance</td><td class="r">'+fmtDocAmt(doc.previous_balance)+'</td></tr>';
+              if ((Number(doc.discount)||0)>0.009) sumHtml += '<tr><td>Discount</td><td class="r">- '+fmtDocAmt(doc.discount)+'</td></tr>';
+              if ((Number(doc.tax)||0)>0.009) sumHtml += '<tr><td>Tax / GST</td><td class="r">'+fmtDocAmt(doc.tax)+'</td></tr>';
+              sumHtml += '<tr class="hi" style="background:'+accent+'"><td>Total</td><td class="r">'+fmtDocAmt(doc.total)+'</td></tr>';
+              sumHtml += '<tr><td>Paid Amount</td><td class="r">'+fmtDocAmt(doc.paid_amount)+'</td></tr>';
+              sumHtml += '<tr><td>Balance Due</td><td class="r">'+fmtDocAmt(doc.balance)+'</td></tr>';
+            } else {
+              sumHtml += '<tr><td>Received</td><td class="r">'+fmtDocAmt(doc.amount)+'</td></tr>';
+              if (doc.payment_method) sumHtml += '<tr><td>Payment Mode</td><td class="r" style="text-transform:capitalize">'+esc(String(doc.payment_method).replace(/_/g,' '))+'</td></tr>';
+              sumHtml += '<tr class="hi" style="background:'+accent+'"><td>Total</td><td class="r">'+fmtDocAmt(doc.amount)+'</td></tr>';
+              var prevBal = Math.round(((Number(cust.current_balance)||0)+(Number(doc.amount)||0))*100)/100;
+              sumHtml += '<tr><td>Previous Balance</td><td class="r">'+fmtDocAmt(prevBal)+'</td></tr>';
+              sumHtml += '<tr><td>Current Balance</td><td class="r">'+fmtDocAmt(cust.current_balance)+'</td></tr>';
+            }
+
+            out.innerHTML =
+              '<div class="receipt">' +
+              '<div class="banner" style="background:'+accent+'">' +
+                '<span>'+(isInv ? 'TAX INVOICE' : 'PAYMENT RECEIPT')+'</span>' +
               '</div>' +
-              '<div class="actions"><button class="btn" onclick="window.print()">Print / Save as PDF</button></div>' +
+              '<div class="co-section">' +
+                '<div class="co-name">'+coName+'</div>' +
+                '<div class="co-grid">' +
+                  '<div>'+(coAddr ? '<small>Address:</small>'+coAddr : '')+'</div>' +
+                  '<div>'+(coPhone ? '<small>Phone:</small>'+coPhone : '')+(coEmail ? '<br><small>Email:</small>'+coEmail : '')+'</div>' +
+                '</div>' +
+              '</div>' +
+              '<hr class="divider" style="border-color:'+accent+'">' +
+              '<div class="meta-row">' +
+                '<div class="meta-left">' +
+                  '<div class="doc-no">'+(isInv?'Invoice No.: ':'Receipt No.: ')+esc(docNo)+'</div>' +
+                  '<div>Date: <b>'+esc(dateStr)+'</b></div>' +
+                  (isInv && doc.due_date ? '<div>Due Date: <b>'+esc(fmtDate(doc.due_date))+'</b></div>' : '') +
+                  (isInv && doc.billing_month ? '<div>Billing Month: <b>'+esc(doc.billing_month)+'</b></div>' : '') +
+                '</div>' +
+                '<div class="meta-right">' +
+                  '<div class="label">'+(isInv?'Billed To:':'Received From:')+'</div>' +
+                  '<div class="cust-name">'+esc(cust.full_name||'Customer')+'</div>' +
+                  (cust.address ? '<div class="cust-detail">'+esc(cust.address)+'</div>' : '') +
+                  (cust.phone ? '<div class="cust-detail">Contact No.: '+esc(cust.phone)+'</div>' : '') +
+                '</div>' +
+              '</div>' +
+              itemsHtml +
+              '<div class="bottom-grid">' +
+                '<div>' +
+                  '<div class="amount-words"><div class="title">Amount In Words</div>'+esc(wordsStr)+'</div>' +
+                  '<div class="for-co">For : '+coName+'</div>' +
+                  '<div class="signatory">'+sigName+'</div>' +
+                '</div>' +
+                '<div><table class="summary-tbl">'+sumHtml+'</table></div>' +
+              '</div>' +
+              '<div class="actions">' +
+                '<button class="btn" onclick="window.print()"><i style="margin-right:4px">🖨</i> Print / Save as PDF</button>' +
+              '</div>' +
               '</div>';
             return;
           }
