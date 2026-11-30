@@ -12,26 +12,34 @@
   © Armedias. All rights reserved.
   -->
 
-  <!-- CDN Dependencies -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-  <link rel="stylesheet" href="https://cdn.datatables.net/1.13.7/css/jquery.dataTables.min.css">
-  <link rel="stylesheet" href="https://cdn.datatables.net/buttons/2.4.2/css/buttons.dataTables.min.css">
-  <link rel="stylesheet" href="https://cdn.datatables.net/responsive/2.5.0/css/responsive.dataTables.min.css">
-  <script src="https://cdn.datatables.net/1.13.7/js/jquery.dataTables.min.js"></script>
-  <script src="https://cdn.datatables.net/responsive/2.5.0/js/dataTables.responsive.min.js"></script>
-  <script src="https://cdn.datatables.net/buttons/2.4.2/js/dataTables.buttons.min.js"></script>
-  <script src="https://cdn.datatables.net/buttons/2.4.2/js/buttons.html5.min.js"></script>
-  <script src="https://cdn.datatables.net/buttons/2.4.2/js/buttons.print.min.js"></script>
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.7/pdfmake.min.js"></script>
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.7/vfs_fonts.js"></script>
+  <!-- Preconnects for fast parallel asset + API resolution -->
+  <link rel="preconnect" href="https://klpyfrbesqrfgucvsfvw.supabase.co" crossorigin>
+  <link rel="preconnect" href="https://unpkg.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+
+  <!-- Core runtime (React + Supabase) -->
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="/config.js" onerror="void 0"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+  <!-- Non-blocking UI & export libraries (deferred so login/dashboard render instantly) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="https://cdn.datatables.net/1.13.7/css/jquery.dataTables.min.css">
+  <link rel="stylesheet" href="https://cdn.datatables.net/buttons/2.4.2/css/buttons.dataTables.min.css">
+  <link rel="stylesheet" href="https://cdn.datatables.net/responsive/2.5.0/css/responsive.dataTables.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <script defer src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+  <script defer src="https://cdn.datatables.net/1.13.7/js/jquery.dataTables.min.js"></script>
+  <script defer src="https://cdn.datatables.net/responsive/2.5.0/js/dataTables.responsive.min.js"></script>
+  <script defer src="https://cdn.datatables.net/buttons/2.4.2/js/dataTables.buttons.min.js"></script>
+  <script defer src="https://cdn.datatables.net/buttons/2.4.2/js/buttons.html5.min.js"></script>
+  <script defer src="https://cdn.datatables.net/buttons/2.4.2/js/buttons.print.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.7/pdfmake.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.7/vfs_fonts.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 
   <style>
     :root {
@@ -1616,7 +1624,13 @@
   </style>
 </head>
 <body>
-  <div id="root"></div>
+  <div id="root">
+    <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#F5F7FA;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0D253F">
+      <div style="width:42px;height:42px;border:4px solid #E2E8F0;border-top-color:#1570EF;border-radius:50%;animation:arSpin .7s linear infinite"></div>
+      <div style="margin-top:12px;font-weight:700;font-size:14px;letter-spacing:.5px">Loading AR Medias CRM…</div>
+      <style>@keyframes arSpin{to{transform:rotate(360deg)}}</style>
+    </div>
+  </div>
 
   <script>
     // values injected by doGet()
@@ -1686,19 +1700,23 @@
     const buildSessionPayload = async (authUser) => {
       const { data: u } = await sb.from('crm_users').select('*').eq('auth_user_id', authUser.id).eq('is_deleted', false).eq('status', 'Active').limit(1).maybeSingle();
       if (!u) return { needsOnboarding: true, email: authUser.email || '', fullName: (authUser.user_metadata && (authUser.user_metadata.full_name || authUser.user_metadata.name)) || '' };
-      const { data: t } = await sb.from('tenants').select('*').eq('tenant_id', u.tenant_id).eq('is_deleted', false).maybeSingle();
+      // Run tenant, settings, role perms, and session lookup in parallel for millisecond boot
+      const [tR, tsR, roleR, sessR] = await Promise.all([
+        sb.from('tenants').select('*').eq('tenant_id', u.tenant_id).eq('is_deleted', false).maybeSingle(),
+        sb.from('tenant_settings').select('settings').eq('tenant_id', u.tenant_id).maybeSingle(),
+        sb.from('roles').select('perms').eq('tenant_id', u.tenant_id).eq('role_key', u.role).maybeSingle(),
+        sb.auth.getSession()
+      ]);
+      const t = tR.data;
       if (!t) return { success: false, message: 'Business workspace not found.' };
       if (t.status === 'suspended') return { success: false, message: 'This account is suspended. Please contact AR Medias.' };
       const today = new Date().toISOString().slice(0, 10);
       const exp = String(t.expiry_date || '').slice(0, 10);
       const daysLeft = exp ? Math.ceil((new Date(exp) - new Date(today)) / 86400000) : null;
       if (daysLeft !== null && daysLeft < 0) return { success: false, expired: true, message: 'Your free trial / subscription has ended. Your data is safe — choose a plan to continue.' };
-      const { data: ts } = await sb.from('tenant_settings').select('settings').eq('tenant_id', t.tenant_id).maybeSingle();
-      const st = (ts && ts.settings) || {};
-      const { data: roleRow } = await sb.from('roles').select('perms').eq('tenant_id', t.tenant_id).eq('role_key', u.role).maybeSingle();
-      const perms = (roleRow && roleRow.perms && Object.keys(roleRow.perms).length) ? roleRow.perms : DEFAULT_PERMS;
-      const { data: sessData } = await sb.auth.getSession();
-      const token = (sessData && sessData.session && sessData.session.access_token) || ('sb_' + authUser.id);
+      const st = (tsR.data && tsR.data.settings) || {};
+      const perms = (roleR.data && roleR.data.perms && Object.keys(roleR.data.perms).length) ? roleR.data.perms : DEFAULT_PERMS;
+      const token = (sessR.data && sessR.data.session && sessR.data.session.access_token) || ('sb_' + authUser.id);
       sb.from('crm_users').update({ last_login: new Date().toISOString() }).eq('id', u.id).then(() => {});
       sb.from('tenants').update({ last_login: new Date().toISOString(), last_login_user: u.username }).eq('tenant_id', t.tenant_id).then(() => {});
       return {
@@ -1797,16 +1815,17 @@
 
       try {
         if (fn === 'tblRead') {
-          const tbl = TBL_MAP[args[0]];
-          if (!tbl) return { success: false, message: 'Unknown table' };
+          const key = args[1] !== undefined ? args[1] : args[0];
+          const tbl = TBL_MAP[key];
+          if (!tbl) return { success: false, message: 'Unknown table: ' + key };
           const { data, error } = await sb.from(tbl).select('*').eq('tenant_id', tid).eq('is_deleted', false).order('id', { ascending: false }).limit(2000);
           if (error) return { success: false, message: error.message };
           return { success: true, data: data || [] };
         }
         if (fn === 'tblInsert') {
-          const [key, rawObj] = args;
+          const key = args[1], rawObj = args[2];
           const tbl = TBL_MAP[key];
-          if (!tbl) return { success: false, message: 'Unknown table' };
+          if (!tbl) return { success: false, message: 'Unknown table: ' + key };
           const obj = { ...(rawObj || {}), tenant_id: tid };
           delete obj.id;
           if (CODE_PREFIX[key]) {
@@ -1824,9 +1843,9 @@
           return { success: true, id: data.id, data };
         }
         if (fn === 'tblUpdate') {
-          const [key, id, rawObj] = args;
+          const key = args[1], id = args[2], rawObj = args[3];
           const tbl = TBL_MAP[key];
-          if (!tbl) return { success: false, message: 'Unknown table' };
+          if (!tbl) return { success: false, message: 'Unknown table: ' + key };
           const obj = { ...(rawObj || {}), updated_at: new Date().toISOString() };
           delete obj.id; delete obj.tenant_id;
           if (key === 'customers' && obj.phone) obj.phone_norm = String(obj.phone).replace(/\D/g, '').slice(-10);
@@ -1836,9 +1855,9 @@
           return { success: true, data };
         }
         if (fn === 'tblDelete') {
-          const [key, id] = args;
+          const key = args[1], id = args[2];
           const tbl = TBL_MAP[key];
-          if (!tbl) return { success: false, message: 'Unknown table' };
+          if (!tbl) return { success: false, message: 'Unknown table: ' + key };
           const { error } = await sb.from(tbl).update({ is_deleted: true, updated_at: new Date().toISOString() }).eq('tenant_id', tid).eq('id', id);
           if (error) return { success: false, message: error.message };
           queueSheetsBackup(tid, tbl, 'delete', id, { id });
@@ -1956,7 +1975,7 @@
           return { success: true, data: { overdue, followups: followups.slice(0, 15), openComplaints, collectedToday: Math.round(collectedToday * 100) / 100 } };
         }
         if (fn === 'getCustomerDues') {
-          const cid = args[0];
+          const cid = args[1] !== undefined ? args[1] : args[0];
           const today = new Date().toISOString().slice(0, 10), month = today.slice(0, 7);
           const [cR, pR, iR, pyR, aR] = await Promise.all([
             sb.from('customers').select('*').eq('tenant_id', tid).eq('id', cid).maybeSingle(),
@@ -1985,7 +2004,7 @@
           };
         }
         if (fn === 'getCustomer360') {
-          const cid = args[0], today = new Date().toISOString().slice(0, 10);
+          const cid = args[1] !== undefined ? args[1] : args[0], today = new Date().toISOString().slice(0, 10);
           const [cR, pR, aR, iR, pyR, cpR, eqR, clR] = await Promise.all([
             sb.from('customers').select('*').eq('tenant_id', tid).eq('id', cid).maybeSingle(),
             sb.from('packages').select('*').eq('tenant_id', tid).eq('is_deleted', false),
@@ -2022,7 +2041,7 @@
           };
         }
         if (fn === 'generateMonthlyInvoices') {
-          const month = /^\d{4}-\d{2}$/.test(String(args[0] || '')) ? args[0] : new Date().toISOString().slice(0, 7);
+          const month = /^\d{4}-\d{2}$/.test(String(args[1] || '')) ? args[1] : new Date().toISOString().slice(0, 7);
           const [cR, pR, iR] = await Promise.all([
             sb.from('customers').select('*').eq('tenant_id', tid).eq('is_deleted', false).eq('connection_status', 'active'),
             sb.from('packages').select('*').eq('tenant_id', tid).eq('is_deleted', false),
@@ -2112,8 +2131,8 @@
           return { success: true, data: { areas: out, totals, month } };
         }
         if (fn === 'getArrearsReport') {
-          const opts = args[0] || {};
-          const rec = await sbRun('getRecovery');
+          const opts = args[1] || {};
+          const rec = await sbRun('getRecovery', s.username);
           if (!rec.success) return rec;
           const aR = await sb.from('areas').select('*').eq('tenant_id', tid).eq('is_deleted', false);
           const areas = {}; (aR.data || []).forEach(a => { areas[String(a.id)] = a.name + (a.city ? ' · ' + a.city : ''); });
@@ -2125,10 +2144,10 @@
             return true;
           }).map(x => ({ ...x, area: areas[String(x.area_id)] || '—' }));
           const totals = rows.reduce((s, x) => ({ previous: s.previous + x.previous_balance, outstanding: s.outstanding + x.outstanding, invoices: s.invoices + x.invoices }), { previous: 0, outstanding: 0, invoices: 0 });
-          return { success: true, data: { rows, totals: { ...totals, customers: rows.length }, company: {}, area: opts.areaId ? (areas[String(opts.areaId)] || '') : 'All Areas', generated: new Date().toISOString().slice(0, 10), month: new Date().toISOString().slice(0, 7) } };
+          return { success: true, data: { rows, totals: { ...totals, customers: rows.length }, company: { company_name: s.companyName }, area: opts.areaId ? (areas[String(opts.areaId)] || '') : 'All Areas', generated: new Date().toISOString().slice(0, 10), month: new Date().toISOString().slice(0, 7) } };
         }
         if (fn === 'getPeriodReport') {
-          const year = String(args[0] || new Date().getFullYear()), month = args[1] || '';
+          const year = String(args[1] || new Date().getFullYear()), month = args[2] || '';
           const [iR, pR, eR, cR, aR] = await Promise.all([
             sb.from('invoices').select('*').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('payments').select('*').eq('tenant_id', tid).eq('is_deleted', false),
@@ -2149,16 +2168,40 @@
           });
           const tot = months.reduce((s, r) => ({ invoiced:s.invoiced+r.invoiced, collected:s.collected+r.collected, expenses:s.expenses+r.expenses, invoices:s.invoices+r.invoices, payments:s.payments+r.payments, new_customers:s.new_customers+r.new_customers }), { invoiced:0, collected:0, expenses:0, invoices:0, payments:0, new_customers:0 });
           tot.net = Math.round((tot.collected - tot.expenses)*100)/100; tot.outstanding = Math.round((tot.invoiced - tot.collected)*100)/100; tot.recovery_pct = tot.invoiced > 0 ? Math.round((tot.collected/tot.invoiced)*1000)/10 : 0;
-          return { success: true, data: { year, month, months, totals: tot, byArea: [], company: {} } };
+          let byArea = [];
+          if (month && /^\d{4}-\d{2}$/.test(String(month))) {
+            const areaOf = {}; (cR.data||[]).forEach(c => { areaOf[String(c.id)] = String(c.area_id || ''); });
+            const ai = {}, ac = {};
+            (iR.data||[]).forEach(x => { if (String(x.billing_month||'').slice(0,7) !== month) return; const a = areaOf[String(x.customer_id)]||''; ai[a] = (ai[a]||0) + (Number(x.total)||0); });
+            (pR.data||[]).forEach(x => { if (String(x.payment_date||'').slice(0,7) !== month) return; const a = areaOf[String(x.customer_id)]||''; ac[a] = (ac[a]||0) + (Number(x.amount)||0); });
+            byArea = (aR.data||[]).map(a => {
+              const iv2 = Math.round((ai[String(a.id)]||0)*100)/100, cv2 = Math.round((ac[String(a.id)]||0)*100)/100;
+              return { area_id:a.id, area:a.name, city:a.city||'', invoiced:iv2, collected:cv2, outstanding:Math.round((iv2-cv2)*100)/100, recovery_pct:iv2>0?Math.round((cv2/iv2)*1000)/10:0 };
+            }).sort((x, y) => y.invoiced - x.invoiced);
+          }
+          return { success: true, data: { year, month, months, totals: tot, byArea, company: { company_name: s.companyName } } };
         }
         if (fn === 'getMyPermissions') {
           const { data: u } = await sb.from('crm_users').select('role').eq('tenant_id', tid).eq('username', s.username).maybeSingle();
           const role = (u && u.role) || s.role || 'super_admin';
-          return { success: true, role, permissions: DEFAULT_PERMS, canEditRbac: role === 'super_admin' };
+          const perms = s.permissions || DEFAULT_PERMS;
+          return { success: true, role, perms, permissions: perms, canEdit: role === 'super_admin', canEditRbac: role === 'super_admin' };
         }
         if (fn === 'getRbacMatrix') {
-          const { data: roles } = await sb.from('roles').select('*').eq('tenant_id', tid).order('sort_order', { ascending: true });
-          return { success: true, roles: roles || [] };
+          const { data: rows } = await sb.from('roles').select('*').eq('tenant_id', tid).order('sort_order', { ascending: true });
+          const roles = (rows && rows.length) ? rows.map(r => ({ key: r.role_key, label: r.label, color: r.color, is_super: r.is_super })) : [
+            { key:'super_admin', label:'Super Admin', color:'#4B2A8C', is_super:true },
+            { key:'admin', label:'Admin', color:'#1570EF', is_super:false },
+            { key:'accountant', label:'Accountant', color:'#16A34A', is_super:false },
+            { key:'collector', label:'Collector', color:'#FF7A1A', is_super:false }
+          ];
+          const perms = {};
+          roles.forEach(r => {
+            const found = (rows || []).find(x => x.role_key === r.key);
+            perms[r.key] = (found && found.perms && Object.keys(found.perms).length) ? found.perms : DEFAULT_PERMS;
+          });
+          const pages = Object.keys(PAGE_META).map(k => ({ key: k, label: PAGE_META[k].label, group: PAGE_META[k].group || 'General' }));
+          return { success: true, pages, roles, perms };
         }
         if (fn === 'toggleRbac') {
           const [roleKey, pageKey, perm, value] = args;
@@ -2171,17 +2214,21 @@
         }
         if (fn === 'getSettings') {
           const { data } = await sb.from('tenant_settings').select('settings').eq('tenant_id', tid).maybeSingle();
-          return { success: true, settings: (data && data.settings) || {} };
+          return { success: true, data: (data && data.settings) || { company_name: s.companyName, business_type: s.businessType || 'general', phone_country_code: s.phoneCode || '91' } };
         }
         if (fn === 'saveSettings') {
-          const settingsObj = args[0] || {};
+          const settingsObj = args[1] !== undefined ? args[1] : (args[0] || {});
           const { error } = await sb.from('tenant_settings').upsert({ tenant_id: tid, settings: settingsObj, updated_at: new Date().toISOString() });
           if (error) return { success: false, message: error.message };
+          if (settingsObj.business_type || settingsObj.company_name) {
+            await sb.from('tenants').update({ business_type: settingsObj.business_type || s.businessType, company_name: settingsObj.company_name || s.companyName }).eq('tenant_id', tid);
+          }
           return { success: true };
         }
         if (fn === 'getUserSettings') {
-          const { data } = await sb.from('crm_users').select('theme_mode,custom_colors').eq('tenant_id', tid).eq('username', s.username).maybeSingle();
-          return { success: true, settings: data || { theme_mode: 'light', custom_colors: {} } };
+          const { data } = await sb.from('crm_users').select('theme_mode,custom_colors,profile_image').eq('tenant_id', tid).eq('username', s.username).maybeSingle();
+          const st = data || {};
+          return { success: true, settings: { themeMode: st.theme_mode || 'light', customColors: st.custom_colors ? JSON.stringify(st.custom_colors) : '', profileImage: st.profile_image || '' } };
         }
         if (fn === 'updateUserSettings') {
           const st = args[1] || args[0] || {};
@@ -2194,33 +2241,42 @@
         if (fn === 'updateMyAccount') {
           const d = args[1] || args[0] || {};
           const upd = {};
+          if (d.Email) upd.email = d.Email;
           if (d.fullName) upd.full_name = d.fullName;
-          if (d.email) upd.email = d.email;
           if (d.phone) { upd.phone = d.phone; upd.phone_norm = String(d.phone).replace(/\D/g, '').slice(-10); }
           await sb.from('crm_users').update(upd).eq('tenant_id', tid).eq('username', s.username);
+          if (d.NewPassword) {
+            const { error } = await sb.auth.updateUser({ password: d.NewPassword });
+            if (error) return { success: false, message: error.message };
+          }
           return { success: true, message: 'Account updated' };
         }
         if (fn === 'getLogs') {
           const { data } = await sb.from('activity_logs').select('*').eq('tenant_id', tid).order('id', { ascending: false }).limit(250);
-          return { success: true, logs: (data || []).map(x => ({ Timestamp: x.created_at, User: x.username, Action: x.action, Details: x.details })) };
+          return { success: true, data: (data || []).map(x => ({ Timestamp: x.created_at, User: x.username, Action: x.action, Details: x.details })) };
+        }
+        if (fn === 'getUserActivity') {
+          const uname = args[1] || s.username;
+          const { data } = await sb.from('activity_logs').select('*').eq('tenant_id', tid).eq('username', uname).order('id', { ascending: false }).limit(100);
+          return { success: true, data: (data || []).map(x => ({ Timestamp: x.created_at, Action: x.action, Details: x.details })) };
         }
         if (fn === 'getAllUsers') {
           const { data } = await sb.from('crm_users').select('*').eq('tenant_id', tid).eq('is_deleted', false).order('id', { ascending: true });
-          return { success: true, users: (data || []).map(u => ({ Username: u.username, Email: u.email, Role: u.role, Status: u.status, FullName: u.full_name, LastLogin: u.last_login })) };
+          return { success: true, data: (data || []).map(u => ({ Username: u.username, Email: u.email, Role: u.role, Status: u.status, FullName: u.full_name, Phone: u.phone, LastLogin: u.last_login })) };
         }
         if (fn === 'addUser') {
           const d = args[0] || {};
-          const { error } = await sb.from('crm_users').insert({ tenant_id: tid, username: d.username, email: d.email || '', full_name: d.fullName || '', role: d.role || 'collector', status: d.status || 'Active' });
+          const { error } = await sb.from('crm_users').insert({ tenant_id: tid, username: d.username || d.Username, email: d.email || d.Email || '', full_name: d.fullName || d.FullName || '', phone: d.phone || d.Phone || '', phone_norm: String(d.phone || d.Phone || '').replace(/\D/g, '').slice(-10), role: d.role || d.Role || 'collector', status: d.status || d.Status || 'Active' });
           if (error) return { success: false, message: error.message };
           return { success: true, message: 'Staff member added' };
         }
         if (fn === 'updateUser') {
-          const [uname, d] = args;
+          const uname = args[0], d = args[1] || {};
           const upd = {};
-          if (d.email !== undefined) upd.email = d.email;
-          if (d.fullName !== undefined) upd.full_name = d.fullName;
-          if (d.role !== undefined) upd.role = d.role;
-          if (d.status !== undefined) upd.status = d.status;
+          if ((d.email ?? d.Email) !== undefined) upd.email = d.email ?? d.Email;
+          if ((d.fullName ?? d.FullName) !== undefined) upd.full_name = d.fullName ?? d.FullName;
+          if ((d.role ?? d.Role) !== undefined) upd.role = d.role ?? d.Role;
+          if ((d.status ?? d.Status) !== undefined) upd.status = d.status ?? d.Status;
           const { error } = await sb.from('crm_users').update(upd).eq('tenant_id', tid).eq('username', uname);
           if (error) return { success: false, message: error.message };
           return { success: true, message: 'User updated' };
@@ -2230,44 +2286,68 @@
           if (error) return { success: false, message: error.message };
           return { success: true, message: 'User removed' };
         }
+        if (fn === 'convertLead') {
+          const leadId = args[1] !== undefined ? args[1] : args[0];
+          const { data: lead } = await sb.from('leads').select('*').eq('tenant_id', tid).eq('id', leadId).maybeSingle();
+          if (!lead) return { success: false, message: 'Lead not found' };
+          if (lead.status === 'won') return { success: false, message: 'Lead already converted' };
+          const code = 'CUS-' + String(Date.now()).slice(-5);
+          const { data: cust, error } = await sb.from('customers').insert({
+            tenant_id: tid, customer_code: code, full_name: lead.full_name, phone: lead.phone, phone_norm: String(lead.phone || '').replace(/\D/g, '').slice(-10),
+            email: lead.email || '', address: lead.address || '', area_id: lead.area_id || null, package_id: lead.package_interested_id || null,
+            installation_date: new Date().toISOString().slice(0, 10), connection_status: 'active', notes: 'Converted from lead #' + lead.id
+          }).select().single();
+          if (error) return { success: false, message: error.message };
+          await sb.from('leads').update({ status: 'won', updated_at: new Date().toISOString() }).eq('id', lead.id);
+          return { success: true, customerId: cust.id, message: 'Lead converted (' + code + ')' };
+        }
         if (fn === 'listApiKeys') {
           const { data } = await sb.from('api_keys').select('id,label,key_prefix,created_by,last_used_at,created_at').eq('tenant_id', tid).eq('is_revoked', false).order('id', { ascending: false });
-          return { success: true, keys: data || [] };
+          return { success: true, endpoint: APPS_BACKUP_URL || 'https://klpyfrbesqrfgucvsfvw.supabase.co/rest/v1/', data: (data || []).map(k => ({ id: k.id, label: k.label, hint: String(k.key_prefix || '').slice(-4), user: k.created_by, created: k.created_at, last_used: k.last_used_at })) };
         }
         if (fn === 'createApiKey') {
+          const label = args[1] !== undefined ? args[1] : (args[0] || 'Integration');
           const raw = 'amk_' + Array.from(crypto.getRandomValues(new Uint8Array(24))).map(b => b.toString(16).padStart(2, '0')).join('');
           const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
           const kh = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
-          const { error } = await sb.from('api_keys').insert({ tenant_id: tid, label: args[0] || 'Integration', key_hash: kh, key_prefix: raw.slice(0, 12), created_by: s.username });
+          const { error } = await sb.from('api_keys').insert({ tenant_id: tid, label, key_hash: kh, key_prefix: raw.slice(0, 12), created_by: s.username });
           if (error) return { success: false, message: error.message };
           return { success: true, key: raw };
         }
         if (fn === 'revokeApiKey') {
-          await sb.from('api_keys').update({ is_revoked: true }).eq('tenant_id', tid).eq('id', args[0]);
-          return { success: true };
+          const id = args[1] !== undefined ? args[1] : args[0];
+          await sb.from('api_keys').update({ is_revoked: true }).eq('tenant_id', tid).eq('id', id);
+          return { success: true, message: 'API key revoked' };
         }
         if (fn === 'getWhatsAppConfig') {
           const { data } = await sb.from('tenant_settings').select('whatsapp_config').eq('tenant_id', tid).maybeSingle();
-          return { success: true, config: (data && data.whatsapp_config) || {} };
+          const c = (data && data.whatsapp_config) || {};
+          return { success: true, data: { phone_id: c.phone_id || '', token_saved: !!c.token, token_hint: c.token ? ('…' + String(c.token).slice(-4)) : '', template: c.template || 'invoice_bill', receipt_template: c.receipt_template || 'payment_receipt', lang: c.lang || 'en', auto: !!c.auto, number: c.number || '' } };
         }
         if (fn === 'saveWhatsAppConfig') {
-          await sb.from('tenant_settings').upsert({ tenant_id: tid, whatsapp_config: args[0] || {}, updated_at: new Date().toISOString() });
-          return { success: true, message: 'WhatsApp settings saved' };
+          const cfg = args[1] !== undefined ? args[1] : (args[0] || {});
+          const payload = cfg.disconnect ? {} : cfg;
+          await sb.from('tenant_settings').upsert({ tenant_id: tid, whatsapp_config: payload, updated_at: new Date().toISOString() });
+          return { success: true, message: cfg.disconnect ? 'WhatsApp disconnected' : 'WhatsApp settings saved' };
         }
         if (fn === 'docInfo') {
-          const [kind, id] = args;
-          const k = kind === 'rcp' ? 'rcp' : 'inv';
+          const kind = args[1], id = args[2];
+          const k = (kind === 'rcp' || kind === 'receipt') ? 'rcp' : 'inv';
           const tbl = k === 'rcp' ? 'payments' : 'invoices';
           const { data: doc } = await sb.from(tbl).select('*').eq('tenant_id', tid).eq('id', id).maybeSingle();
           if (!doc) return { success: false, message: 'Document not found' };
           const { data: cust } = await sb.from('customers').select('full_name,phone,current_balance').eq('tenant_id', tid).eq('id', doc.customer_id).maybeSingle();
-          const url = 'https://crm.armedias.com/b?co=' + encodeURIComponent(tid) + '&k=' + k + '&id=' + id;
-          const name = (cust && cust.full_name) || 'Customer';
-          const amt = Number(k === 'inv' ? doc.total : doc.amount || 0).toLocaleString('en-IN');
-          const msg = k === 'inv'
-            ? `Dear ${name},\n\nYour bill ${doc.invoice_number} for ₹${amt} is ready (due ${doc.due_date || '-'}).\nView / download your bill: ${url}\n\nThank you for your business — ${s.companyName}`
-            : `Dear ${name},\n\nThank you! We received ₹${amt} via ${doc.payment_method || 'cash'} (Receipt ${doc.receipt_number}).\nRemaining balance: ₹${Number((cust && cust.current_balance) || 0).toLocaleString('en-IN')}.\nView / download receipt: ${url}\n\nThank you — ${s.companyName}`;
-          return { success: true, url, phone: (cust && cust.phone) || '', message: msg };
+          const link = 'https://crm.armedias.com/b?co=' + encodeURIComponent(tid) + '&k=' + k + '&id=' + id;
+          return {
+            success: true, link, url: link,
+            invoice_number: doc.invoice_number || '', receipt_number: doc.receipt_number || '',
+            total: Number(doc.total || doc.amount || 0), due_date: doc.due_date ? String(doc.due_date).slice(0, 10) : '',
+            balance: Number((cust && cust.current_balance) || doc.balance || 0),
+            phone: (cust && cust.phone) || ''
+          };
+        }
+        if (fn === 'childRead' || fn === 'childInsert' || fn === 'childDelete') {
+          return { success: true, data: [] };
         }
         if (fn === 'recalcAllBalances') {
           return { success: true, message: 'Balances are up to date' };
@@ -3497,7 +3577,7 @@
 
     function SettingsView({ currentUser, role, onSettingsUpdate }) {
       const [uploading, setUploading] = useState(false);
-      const [customColors, setCustomColors] = useState({ palette: 'UI 7', primary: '#2B2F36', secondary: '#4A4F57', bg: '#F7F7F7', accent: '#D4AF37', onAccent: '#222222', text: '#1A1A1A' });
+      const [customColors, setCustomColors] = useState({ palette: 'AR1', primary: '#0D253F', secondary: '#1570EF', bg: '#F5F7FA', accent: '#2D5E18', onAccent: '#FFFFFF', text: '#0F172A' });
       const fileInputRef = useRef(null);
 
       const { data: settingsRes } = useSWR('settings:' + currentUser, () => gsRun('getUserSettings', currentUser), { revalidateOnFocus: false });
@@ -5669,7 +5749,7 @@
     }
 
     // ============== Dashboard Layout ==============
-    function Dashboard({ user, email, role, companyName, daysLeft, plan, profileImage, themeMode, permissions, canEditRbac, onThemeToggle, onSettingsUpdate, onLogout }) {
+    function Dashboard({ user, email, role, companyId, companyName, daysLeft, plan, profileImage, themeMode, permissions, canEditRbac, onThemeToggle, onSettingsUpdate, onLogout }) {
       const firstPage = can(permissions, 'dashboard', 'v') ? 'dashboard' : (can(permissions, 'settings', 'v') ? 'settings' : 'account');
       const [activeMenu, setActiveMenu] = useState(firstPage);
       const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('sidebarCollapsed') === '1'; } catch (e) { return false; } });
@@ -5710,10 +5790,10 @@
               <div className="header">
                 <h1><i className={`fas ${pageMeta.icon}`}></i> {pageMeta.label}</h1>
                 <div className="header-actions">
-                  {session && session.companyId && (
+                  {companyId && (
                     <button type="button" className="biz-id-pill" title="Click to copy your Business ID (use it to sign in anytime)"
-                      onClick={() => { navigator.clipboard && navigator.clipboard.writeText(session.companyId); Swal.fire({ toast:true, position:'top-end', icon:'success', title:'Business ID copied: ' + session.companyId, showConfirmButton:false, timer:1800 }); }}>
-                      <i className="fas fa-id-badge"></i> ID: {session.companyId} <i className="fas fa-copy" style={{ opacity:0.7 }}></i>
+                      onClick={() => { navigator.clipboard && navigator.clipboard.writeText(companyId); Swal.fire({ toast:true, position:'top-end', icon:'success', title:'Business ID copied: ' + companyId, showConfirmButton:false, timer:1800 }); }}>
+                      <i className="fas fa-id-badge"></i> ID: {companyId} <i className="fas fa-copy" style={{ opacity:0.7 }}></i>
                     </button>
                   )}
                   <span className="hdr-brand" title="CRM by AR Medias — armedias.com" style={{ cursor:'pointer' }} onClick={() => window.open('https://armedias.com', '_blank')}><img src={BRAND_LOGO} alt="" /> CRM by <b>AR Medias</b></span>
@@ -5770,8 +5850,16 @@
     const cacheNs = (s) => (s.companyId || '') + '/' + s.username;
 
     function App() {
-      const [sess, setSess] = useState(null); // { token, companyId, companyName, daysLeft, username, email, role, profileImage, themeMode, customColors, permissions, canEditRbac, loginTime }
-      const SESSION_DURATION = 6 * 60 * 60 * 1000;   // signed out only after 6 hours WITHOUT activity (matches the server)
+      const SESSION_DURATION = 6 * 60 * 60 * 1000;   // signed out only after 6 hours WITHOUT activity
+      const [sess, setSess] = useState(() => {
+        const s = readSession();
+        if (s && s.token && (Date.now() - (s.lastActive || s.loginTime)) < SESSION_DURATION) {
+          applyProfile(s.businessType, s.companyName, s.phoneCode);
+          swrHydrate(cacheNs(s));
+          return s;
+        }
+        return null;
+      });
 
       useEffect(() => {
         document.body.classList.toggle('dark-mode', !!(sess && sess.themeMode === 'dark'));
@@ -5789,12 +5877,9 @@
       useEffect(() => {
         const s = readSession();
         if (s && s.token && (Date.now() - (s.lastActive || s.loginTime)) < SESSION_DURATION) {
-          applyProfile(s.businessType, s.companyName, s.phoneCode);
-          swrHydrate(cacheNs(s));
           swrPrefetch(s.username, s.permissions);
-          setSess(s);
           gsRun('getMyPermissions', s.username).then((r) => {
-            if (r && r.success) { writeSession({ permissions: r.perms, canEditRbac: !!r.canEdit }); setSess(prev => prev ? { ...prev, permissions: r.perms, canEditRbac: !!r.canEdit } : prev); }
+            if (r && r.success && r.perms) { writeSession({ permissions: r.perms, canEditRbac: !!r.canEdit }); setSess(prev => prev ? { ...prev, permissions: r.perms, canEditRbac: !!r.canEdit } : prev); }
           }).catch(() => {});
         } else if (s) clearLocal(s);
 
@@ -5852,7 +5937,7 @@
       return (
         <div>
           {!sess ? <LoginPage onLogin={handleLogin} /> : (
-            <Dashboard user={sess.username} email={sess.email} role={sess.role} companyName={sess.companyName} daysLeft={sess.daysLeft} plan={sess.plan}
+            <Dashboard user={sess.username} email={sess.email} role={sess.role} companyId={sess.companyId} companyName={sess.companyName} daysLeft={sess.daysLeft} plan={sess.plan}
               profileImage={sess.profileImage} themeMode={sess.themeMode} permissions={sess.permissions} canEditRbac={sess.canEditRbac}
               onThemeToggle={handleThemeToggle} onSettingsUpdate={handleSettingsUpdate} onLogout={handleLogout} />
           )}
@@ -5860,7 +5945,28 @@
       );
     }
 
-    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    class AppErrorBoundary extends React.Component {
+      constructor(props) { super(props); this.state = { err: null }; }
+      static getDerivedStateFromError(err) { return { err }; }
+      render() {
+        if (this.state.err) {
+          return (
+            <div style={{ minHeight:'100vh', display:'flex', alignItems:'center', justifyContent:'center', background:'#F5F7FA', padding:24, fontFamily:'sans-serif' }}>
+              <div style={{ maxWidth:440, background:'#fff', border:'1px solid #E2E8F0', borderRadius:14, padding:28, textAlign:'center', boxShadow:'0 12px 30px rgba(13,37,63,0.1)' }}>
+                <h2 style={{ color:'#0D253F', marginBottom:10 }}>Something went wrong</h2>
+                <p style={{ color:'#64748B', fontSize:14, marginBottom:18 }}>{String(this.state.err && this.state.err.message ? this.state.err.message : this.state.err)}</p>
+                <button className="btn btn-primary" onClick={() => { try { localStorage.removeItem('userSession'); } catch (e) {} window.location.reload(); }}>Reload Workspace</button>
+              </div>
+            </div>
+          );
+        }
+        return this.props.children;
+      }
+    }
+
+    const mountApp = () => ReactDOM.createRoot(document.getElementById('root')).render(<AppErrorBoundary><App /></AppErrorBoundary>);
+    if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', mountApp);
+    else mountApp();
   </script>
 </body>
 </html>
