@@ -10,22 +10,35 @@ MAIN = 'https://armedias.com'
 CONTACT = 'https://armedias.com/#contact'
 TRIAL_DAYS = 3
 
-# ===== Pricing (₹ per month list price) — billed every 6, 12 or 24 months only =====
+# ===== Pricing (₹ per user/month, matching Zoho CRM India tiers) — Annual vs Monthly =====
 PLANS = {
-    'small': {'name': 'Small Business', 'month': 299, 'for': 'For shops, small teams and growing businesses',
-              'items': ['1 business, up to 3 staff logins', 'Up to 1,000 customers', 'Invoices with GST calculator & live billing',
-                        'Payments, receipts & recovery board', 'WhatsApp & email bills (free click-to-chat)', 'Leads, complaints & reports', 'Email support']},
-    'enterprise': {'name': 'Enterprise', 'month': 1200, 'for': 'For larger teams, multiple branches & custom needs',
-                   'items': ['Everything in Small Business', 'Unlimited staff logins', 'Unlimited customers', 'Official WhatsApp Business API bills',
-                             'API keys & integrations (Zapier, Make, n8n)', 'Priority support & onboarding help', 'Custom features on request']},
+    'standard': {
+        'name': 'Standard', 'annual': 800, 'monthly': 1300,
+        'for': 'For small teams automating customer & billing workflows',
+        'items': ['Up to 5,000 customers', 'GST invoices & live counter billing', 'Payments, receipts & recovery board', 'WhatsApp & email bill links', 'Multiple dashboards & reports', 'Email support']
+    },
+    'professional': {
+        'name': 'Professional', 'annual': 1400, 'monthly': 2100,
+        'for': 'Most popular for growing teams & sales pipelines',
+        'items': ['Everything in Standard', 'Unlimited customers & leads', 'Lead pipeline, call logs & follow-ups', 'Equipment, vendors & expense tracking', 'Role-based staff permissions (RBAC)', 'Google Sheets async backup']
+    },
+    'enterprise': {
+        'name': 'Enterprise', 'annual': 2400, 'monthly': 3000,
+        'for': 'For multi-branch teams, APIs & official WhatsApp',
+        'items': ['Everything in Professional', 'Multi-branch & area balances', 'Official WhatsApp Business API', 'API keys (Zapier, Make, n8n)', 'Custom modules & approval rules', 'Priority support & onboarding']
+    },
+    'ultimate': {
+        'name': 'Ultimate', 'annual': 2600, 'monthly': 3200,
+        'for': 'Dedicated scale, custom ERP & AI automation',
+        'items': ['Everything in Enterprise', 'Dedicated account manager', 'Custom Tally / ERP integrations', 'White-label & custom domain setup', 'AI workflow automation', '99.9% SLA & migration assistance']
+    },
 }
-TERMS = [(6, 20), (12, 30), (24, 35)]          # (months, % discount)
-DEFAULT_TERM = 12
+TERMS = [('annual', 'Billed Annually (Save up to 38%)'), ('monthly', 'Billed Monthly')]
+DEFAULT_TERM = 'annual'
 
 
-def price(plan, months, disc):
-    full = PLANS[plan]['month'] * months
-    return full, round(full * (100 - disc) / 100)
+def price(plan, term):
+    return PLANS[plan][term]
 
 
 def inr(n):
@@ -114,27 +127,26 @@ def write(path, content):
 
 
 def pricing_block(compact=False):
-    sw = ''.join('<button data-term="%d" class="%s">%d months<small>−%d%%</small></button>' % (m, 'on' if m == DEFAULT_TERM else '', m, d) for m, d in TERMS)
+    sw = ''.join('<button data-term="%s" class="%s">%s</button>' % (k, 'on' if k == DEFAULT_TERM else '', lbl) for k, lbl in TERMS)
     cards = ''
-    for key in ('small', 'enterprise'):
-        p = PLANS[key]; hot = key == 'small'
+    for key in ('standard', 'professional', 'enterprise', 'ultimate'):
+        p = PLANS[key]; hot = key == 'professional'
         prices = ''
-        for m, d in TERMS:
-            full, now = price(key, m, d)
-            prices += (f'<div data-show="{m}" style="{"" if m == DEFAULT_TERM else "display:none"}">'
-                       f'<div class="amount">{inr(now)} <small>/ {m} months</small></div>'
-                       f'<div class="permo">≈ {inr(round(now / m))} per month <span class="strike">{inr(full)}</span></div>'
-                       f'<div class="save">You save {inr(full - now)} ({d}% off)</div></div>')
+        for k, _ in TERMS:
+            mo = price(key, k)
+            save_pct = round((1 - (p['annual'] / p['monthly'])) * 100)
+            prices += (f'<div data-show="{k}" style="{"" if k == DEFAULT_TERM else "display:none"}">'
+                       f'<div class="amount">{inr(mo)} <small>/ user / mo</small></div>'
+                       f'<div class="permo">{"Billed annually · Save " + str(save_pct) + "% vs monthly" if k == "annual" else "Billed monthly · Switch to annual to save " + str(save_pct) + "%"}</div></div>')
         items = ''.join('<li><i class="fas fa-check"></i><span>%s</span></li>' % i for i in p['items'])
-        extra = (f'<a class="btn btn-line" style="margin-top:10px" href="{CONTACT}" target="_blank" rel="noopener">Need something custom? Talk to us</a>' if key == 'enterprise' else '')
+        extra = (f'<a class="btn btn-line" style="margin-top:10px" href="{CONTACT}" target="_blank" rel="noopener">Talk to sales</a>' if key in ('enterprise', 'ultimate') else '')
         cards += (f'<div class="plan{" hot" if hot else ""}">{"<span class=tag>Most popular</span>" if hot else ""}'
-                  f'<h3>{p["name"]}</h3><div class="for">{p["for"]}</div>'
-                  f'<div style="color:var(--muted);font-size:14px;margin-bottom:6px">List price {inr(p["month"])}/month</div>{prices}'
+                  f'<h3>{p["name"]}</h3><div class="for">{p["for"]}</div>{prices}'
                   f'<ul>{items}</ul><a class="btn {"btn-orange" if hot else "btn-navy"}" href="/app?signup">Start {TRIAL_DAYS}-day free trial</a>{extra}</div>')
     return (f'<div class="center"><div class="switch" role="group" aria-label="Billing period">{sw}</div></div>'
-            f'<div class="grid g2" style="max-width:900px;margin:0 auto">{cards}</div>'
-            f'<p class="price-note">Prices in INR, GST extra · Billed every 6, 12 or 24 months · {TRIAL_DAYS}-day free trial with every plan · '
-            f'Bigger or custom project? <a href="/enterprise" style="color:var(--orange);font-weight:700">See Enterprise</a></p>')
+            f'<div class="grid g4" style="max-width:1180px;margin:0 auto">{cards}</div>'
+            f'<p class="price-note">Prices in INR per user/month, 18% GST extra · {TRIAL_DAYS}-day free trial with every plan · '
+            f'Need custom modules? <a href="/enterprise" style="color:var(--orange);font-weight:700">See Enterprise</a></p>')
 
 
 FEATURES = [
@@ -180,9 +192,8 @@ def org_ld():
 
 def app_ld():
     offers = []
-    for key in ('small', 'enterprise'):
-        for m, d in TERMS:
-            offers.append({'@type': 'Offer', 'name': '%s — %d months' % (PLANS[key]['name'], m), 'price': str(price(key, m, d)[1]), 'priceCurrency': 'INR'})
+    for key in ('standard', 'professional', 'enterprise', 'ultimate'):
+        offers.append({'@type': 'Offer', 'name': '%s — Annual' % PLANS[key]['name'], 'price': str(price(key, 'annual')), 'priceCurrency': 'INR'})
     return {'@context': 'https://schema.org', '@type': 'SoftwareApplication', 'name': 'AR Medias CRM', 'applicationCategory': 'BusinessApplication',
             'operatingSystem': 'Web, Android, iOS', 'url': SITE, 'publisher': {'@type': 'Organization', 'name': 'AR Medias', 'url': MAIN},
             'offers': offers, 'description': 'CRM and billing software for Indian businesses: customers, GST invoices, payments, recovery and WhatsApp bills.'}
@@ -235,7 +246,7 @@ def build_home():
   </div></section>
 
   <section id="pricing" class="soft"><div class="wrap">
-    <div class="head center"><div class="kicker">Pricing</div><h2>Two simple plans. Save up to 35%.</h2><p class="sub">Billed every 6, 12 or 24 months. Every plan includes all updates and a {TRIAL_DAYS}-day free trial.</p></div>
+    <div class="head center"><div class="kicker">Pricing</div><h2>Transparent plans. Save up to 38% annually.</h2><p class="sub">Standard, Professional, Enterprise &amp; Ultimate plans starting at ₹800/user/month (annual). Every plan includes a {TRIAL_DAYS}-day free trial.</p></div>
     {pricing_block()}
     <div class="center"><a class="more-link" href="/pricing">Compare plans in detail <i class="fas fa-arrow-right"></i></a></div>
   </div></section>
@@ -391,21 +402,21 @@ def build_pricing():
         rows += f'<tr><td>{name}</td><td>{cell(a)}</td><td>{cell(b)}</td></tr>'
     body = f"""  <header class="page-hero"><div class="wrap center">
     <div class="crumbs"><a href="/">Home</a> › Pricing</div>
-    <h1>Simple pricing. <span class="gold">Save up to 35%.</span></h1>
-    <p class="lead" style="margin:0 auto">Small Business from {inr(PLANS['small']['month'])}/month, Enterprise from {inr(PLANS['enterprise']['month'])}/month. Billed every 6, 12 or 24 months. Start with a {TRIAL_DAYS}-day free trial.</p>
+    <h1>Simple pricing. <span class="gold">Save up to 38%.</span></h1>
+    <p class="lead" style="margin:0 auto">Standard from {inr(PLANS['standard']['annual'])}/user/mo, Professional {inr(PLANS['professional']['annual'])}/user/mo, Enterprise {inr(PLANS['enterprise']['annual'])}/user/mo, Ultimate {inr(PLANS['ultimate']['annual'])}/user/mo (billed annually). Start with a {TRIAL_DAYS}-day free trial.</p>
   </div></header>
   <section class="soft"><div class="wrap">{pricing_block()}</div></section>
   <section><div class="wrap" style="max-width:900px">
     <div class="head center"><div class="kicker">Compare</div><h2>What's in each plan.</h2></div>
-    <table class="compare"><tr><th>Feature</th><th>Small Business</th><th>Enterprise</th></tr>{rows}</table>
+    <table class="compare"><tr><th>Feature</th><th>Standard / Pro</th><th>Enterprise / Ultimate</th></tr>{rows}</table>
   </div></section>
   <section class="soft"><div class="wrap" style="max-width:820px">
     <div class="head center"><div class="kicker">Billing FAQ</div><h2>Questions about pricing.</h2></div>
     <div class="faq">{faq_html(PRICE_FAQ)}</div>
   </div></section>
 {CTA}"""
-    write('/pricing', layout('/pricing', 'Pricing — AR Medias CRM | from ₹299/month, save up to 35%',
-                             f'AR Medias CRM pricing: Small Business ₹299/month and Enterprise ₹1,200/month, billed 6, 12 or 24 months with 20–35% off. {TRIAL_DAYS}-day free trial.',
+    write('/pricing', layout('/pricing', 'Pricing — AR Medias CRM | Standard ₹800, Pro ₹1,400, Enterprise ₹2,400',
+                             f'AR Medias CRM pricing in India: Standard ₹800, Professional ₹1,400, Enterprise ₹2,400, Ultimate ₹2,600 per user/month billed annually. {TRIAL_DAYS}-day free trial.',
                              body, [org_ld(), app_ld(), faq_ld(PRICE_FAQ)]))
 
 
@@ -417,11 +428,11 @@ def build_enterprise():
               ('fa-robot', 'AI & automation', 'Auto-reminders, lead routing, smart follow-ups and AI chat assistants for your customers.'),
               ('fa-headset', 'Priority support', 'Onboarding for your team, a direct line to our developers and fast fixes.')]
     cards = ''.join(f'<div class="card"><div class="ic"><i class="fas {i}"></i></div><h3>{t}</h3><p>{d}</p></div>' for i, t, d in blocks)
-    m12 = price('enterprise', 12, 30)[1]
+    m_ann = price('enterprise', 'annual')
     body = f"""  <header class="page-hero"><div class="wrap">
     <div class="crumbs"><a href="/">Home</a> › Enterprise</div>
     <h1>Enterprise CRM, <span class="gold">built around you.</span></h1>
-    <p class="lead">Everything in AR Medias CRM — unlimited staff and customers, official WhatsApp API and integrations — plus custom features made by the AR Medias team.</p>
+    <p class="lead">Everything in AR Medias CRM — unlimited customers, official WhatsApp API and integrations — plus custom features made by the AR Medias team.</p>
     <div class="hero-ctas" style="margin-top:24px"><a class="btn btn-orange" href="{CONTACT}" target="_blank" rel="noopener">Talk to us <i class="fas fa-arrow-right"></i></a><a class="btn btn-ghost" href="/app?signup">Start free trial</a></div>
   </div></header>
   <section><div class="wrap">
@@ -430,8 +441,8 @@ def build_enterprise():
   </div></section>
   <section class="soft"><div class="wrap" style="max-width:900px">
     <div class="grid g2" style="align-items:center">
-      <div><div class="kicker">Enterprise plan</div><h2>From {inr(PLANS['enterprise']['month'])}/month</h2>
-        <p class="sub">{inr(m12)} for 12 months (30% off) · 20% off on 6 months · 35% off on 24 months. Custom development is quoted separately after a free consultation.</p>
+      <div><div class="kicker">Enterprise plan</div><h2>From {inr(m_ann)}/user/month</h2>
+        <p class="sub">Billed annually (₹3,000/user/month if billed monthly). Custom development and Ultimate tier ({inr(price('ultimate','annual'))}/user/month) are quoted after a free consultation.</p>
         <a class="more-link" href="/pricing">See full pricing <i class="fas fa-arrow-right"></i></a></div>
       <div class="cta-band" style="flex-direction:column;align-items:flex-start">
         <h2 style="font-size:26px">Have a project in mind?</h2><p>Book a free call or send us your requirements — we reply within one working day.</p>
@@ -458,15 +469,40 @@ INDUSTRIES = [
      'Manage clients, monthly retainers, one-time projects, leads and support tickets — and send invoices that get paid faster.',
      ['Clients & services', 'Monthly retainer billing', 'Lead pipeline & follow-ups', 'Support tickets', 'Team roles & permissions', 'API for website & ad leads'],
      'CRM for agencies, digital marketing agency CRM, service business CRM India, client management software'),
+    ('/zoho-crm-alternative', 'Zoho CRM alternative for Indian businesses', 'Zoho CRM Alternative',
+     'Get Zoho-inspired speed, Google Sign-In, and dark mode — plus built-in GST billing, WhatsApp invoices, recovery board, and Google Sheets backup.',
+     ['Built-in GST invoicing & live billing', 'One-tap WhatsApp bills & receipts', 'Recovery board & udhaar tracking', 'Google Sign-In & 4-field signup', 'Supabase speed + Google Sheets backup', 'Dark mode & custom themes'],
+     'Zoho CRM alternative India, Zoho CRM with GST billing, best CRM for Indian SMBs'),
+    ('/isp-billing-software', 'ISP billing software for broadband & cable networks', 'ISP Billing Software',
+     'Automate monthly broadband & fiber billing, track ONU/router equipment, manage area-wise recovery, and run field collection sheets.',
+     ['Monthly, quarterly & yearly billing cycles', 'Area-wise customer & balance tracking', 'Router / ONU serial & MAC inventory', 'Field collector daily cash runs', 'One-tap WhatsApp bill & receipt links', 'Suspend & reconnect tracking'],
+     'ISP billing software India, broadband billing software, FTTH subscriber management CRM'),
+    ('/whatsapp-billing-software', 'WhatsApp billing software for fast collections', 'WhatsApp Billing',
+     'Send permanent private bill and receipt links on WhatsApp in one tap — customers view, print, or save as PDF with zero app install.',
+     ['One-tap WhatsApp bill & receipt links', 'Live-rendered PDF/print view (no Drive files)', 'Official WhatsApp Business API ready', 'Payment reminders from Recovery Board', 'Automatic receipt with remaining balance', 'Works for shops, ISPs & agencies'],
+     'WhatsApp billing software, send invoice on WhatsApp India, WhatsApp receipt generator'),
+    ('/gst-billing-software', 'GST billing software for Indian shops & teams', 'GST Billing Software',
+     'Create GST-ready invoices with live discount and tax calculation, counter sales, part-payments, and monthly/yearly tax reports.',
+     ['Live % or ₹ discount & GST calculator', 'Counter billing + payment in one click', 'Part-payments & credit tracking', 'Monthly & yearly billed vs collected', 'Customer 360 ledger & PDF export', 'Multi-staff permissions'],
+     'GST billing software India, counter billing software, GST invoice maker CRM'),
+    ('/recovery-management-software', 'Recovery management software for faster dues collection', 'Recovery Management',
+     'Stop chasing overdue payments in spreadsheets. See every defaulter sorted by days overdue, log call promises, and collect faster.',
+     ['Defaulters ranked by overdue days & amount', 'Call logs with promised payment dates', 'A4 printable field collection sheets', 'Area & branch balance breakdowns', 'One-tap WhatsApp payment reminders', 'Daily action center for overdue dues'],
+     'payment recovery software, udhaar collection app, overdue invoice tracker India'),
+    ('/lead-management-crm', 'Lead management CRM for sales teams', 'Lead Management CRM',
+     'Capture enquiries from websites, WhatsApp, and ads, track follow-ups, and convert leads into paying customers in one click.',
+     ['Lead pipeline: New → Contacted → Quoted → Won', 'Next follow-up date alerts on dashboard', 'One-click Convert Lead to Customer', 'API keys for Zapier, Make, n8n & forms', 'Source & priority tracking', 'Staff assignment & activity logs'],
+     'lead management CRM India, sales pipeline software, enquiry tracking CRM'),
 ]
 
 
 def build_industries():
     for path, h1, kicker, intro, points, kw in INDUSTRIES:
         lis = ''.join(f'<li><i class="fas fa-circle-check"></i>{p}</li>' for p in points)
+        h1_html = f"{h1.split(' for ', 1)[0]} <span class=\"gold\">for {h1.split(' for ', 1)[1]}.</span>" if ' for ' in h1 else f'<span class="gold">{h1}</span>'
         body = f"""  <header class="page-hero"><div class="wrap">
     <div class="crumbs"><a href="/">Home</a> › {kicker}</div>
-    <h1>{h1.split(' for ')[0]} <span class="gold">for {h1.split(' for ', 1)[1]}.</span></h1>
+    <h1>{h1_html}</h1>
     <p class="lead">{intro}</p>
     <ul class="ind-hero-list">{lis}</ul>
     <div class="hero-ctas" style="margin-top:22px"><a class="btn btn-orange" href="/app?signup">Start {TRIAL_DAYS}-day free trial <i class="fas fa-arrow-right"></i></a><a class="btn btn-ghost" href="/pricing">See pricing</a></div>
