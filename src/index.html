@@ -2598,7 +2598,13 @@
           const prevBal = k === 'rcp'
             ? round2(curBal + docAmt)
             : round2(doc.previous_balance != null ? doc.previous_balance : Math.max(0, curBal - round2(doc.balance)));
-          const link = 'https://crm.armedias.com/b?co=' + encodeURIComponent(tid) + '&k=' + k + '&id=' + id;
+          // A share link is optional.  Its signature is created by a SECURITY
+          // DEFINER RPC after confirming this signed-in user owns the tenant.
+          // Sequential IDs/business IDs are never enough to open a document.
+          const { data: share, error: shareErr } = await sb.rpc('document_share_signature', { p_kind: k, p_id: Number(id) });
+          const link = (!shareErr && share && share.success && share.signature)
+            ? ('https://crm.armedias.com/b?co=' + encodeURIComponent(tid) + '&k=' + k + '&id=' + id + '&s=' + encodeURIComponent(share.signature))
+            : '';
           const parseItems = (raw) => { if (Array.isArray(raw)) return raw; if (!raw) return []; try { return JSON.parse(raw); } catch (e) { return []; } };
           return {
             success: true, kind: k, link, url: link,
@@ -4852,10 +4858,7 @@
             </div>` : ''}
             <label style="display:block;font-weight:700;font-size:12px;color:#334155;margin-bottom:4px">WhatsApp Message (editable):</label>
             <textarea id="waMsgBox" rows="7" style="width:100%;padding:9px 11px;border:1px solid #cbd5e1;border-radius:8px;font-family:inherit;font-size:12.5px;line-height:1.45;resize:vertical;color:#0f172a;background:#fff">${esc(defaultMsg)}</textarea>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;flex-wrap:wrap;gap:8px">
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#64748b;cursor:pointer;margin:0">
-                <input type="checkbox" id="waIncLink" /> Include view link (optional)
-              </label>
+            <div style="display:flex;justify-content:flex-end;align-items:center;margin-top:6px;flex-wrap:wrap;gap:8px">
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button type="button" id="waDlPng" style="border:1px solid #cbd5e1;background:#fff;color:#1e293b;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer"><i class="fas fa-download"></i> Save PNG</button>
                 <button type="button" id="waViewPdf" style="border:1px solid #cbd5e1;background:#fff;color:#1e293b;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer"><i class="fas fa-print"></i> Print / PDF</button>
@@ -4871,16 +4874,11 @@
           confirmButtonText: canNativeShare ? '<i class="fab fa-whatsapp"></i> Share Image & Text' : '<i class="fab fa-whatsapp"></i> Copy Image & Open WhatsApp',
           confirmButtonColor: '#1e7e34', denyButtonText: '<i class="fab fa-whatsapp"></i> Open Chat Only', denyButtonColor: '#1570EF', cancelButtonText: 'Close',
           didOpen: () => {
-            const box = document.getElementById('waMsgBox'), chk = document.getElementById('waIncLink');
-            if (chk && box && x.link) chk.addEventListener('change', () => {
-              const suffix = '\n\nView copy: ' + x.link;
-              if (chk.checked) { if (!box.value.includes(x.link)) box.value = box.value.trimEnd() + suffix; }
-              else box.value = box.value.replace(new RegExp('\\n*View copy:\\s*' + escapeRegex(x.link), 'g'), '');
-            });
+            const box = document.getElementById('waMsgBox');
             const dl = document.getElementById('waDlPng');
             if (dl && blob) dl.addEventListener('click', () => saveBlobFile(blob, fileName));
             const pdf = document.getElementById('waViewPdf');
-            if (pdf) pdf.addEventListener('click', () => window.open(x.link, '_blank'));
+            if (pdf) pdf.addEventListener('click', () => x.link ? window.open(x.link, '_blank') : saveBlobFile(blob, fileName));
           },
           preConfirm: () => {
             const msg = (document.getElementById('waMsgBox') || {}).value || '';

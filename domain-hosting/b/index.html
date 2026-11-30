@@ -72,7 +72,7 @@
       if (co && k && id && window.supabase && window.ARMEDIAS_SUPABASE_URL && window.ARMEDIAS_SUPABASE_KEY && /^\d+$/.test(id)) {
         try {
           var sb = window.supabase.createClient(window.ARMEDIAS_SUPABASE_URL, window.ARMEDIAS_SUPABASE_KEY);
-          var res = await sb.rpc('get_public_doc', { p_co: co, p_kind: k, p_id: Number(id) });
+          var res = await sb.rpc('get_public_doc', { p_co: co, p_kind: k, p_id: Number(id), p_signature: s });
           if (res.data && res.data.success) {
             var d = res.data, doc = d.doc || {}, cust = d.customer || {}, coInfo = d.company || {}, st = coInfo.settings || {};
             var isInv = d.kind === 'inv';
