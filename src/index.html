@@ -4350,6 +4350,16 @@
       else if (d.length === 10) d = PHONE_CC + d;   // local mobile number without 0 (e.g. 98xxxxxxxx)
       return 'https://wa.me/' + d + (msg ? '?text=' + encodeURIComponent(msg) : '');
     };
+    // Called from an actual button click in the composer.  Keeping this as a
+    // direct user gesture avoids popup blockers that can reject window.open()
+    // after an awaited canvas/clipboard operation.
+    const waWebLink = (phone, msg) => {
+      let d = telDigits(phone);
+      if (d.startsWith('00')) d = d.slice(2);
+      else if (d.startsWith('0')) d = PHONE_CC + d.slice(1);
+      else if (d.length === 10) d = PHONE_CC + d;
+      return 'https://web.whatsapp.com/send?phone=' + encodeURIComponent(d) + (msg ? '&text=' + encodeURIComponent(msg) : '');
+    };
     const faPrefix = (icon) => (icon === 'fa-whatsapp' || icon === 'fa-facebook' || icon === 'fa-instagram') ? 'fab' : 'fas';
     const AI_CLS = { 'fa-whatsapp':'ai-wa', 'fa-phone':'ai-call', 'fa-phone-volume':'ai-call', 'fa-money-bill-wave':'ai-pay', 'fa-file-invoice-dollar':'ai-pay', 'fa-hand-holding-dollar':'ai-pay', 'fa-coins':'ai-pay', 'fa-bolt':'ai-warn', 'fa-power-off':'ai-danger', 'fa-ban':'ai-danger', 'fa-print':'ai-info', 'fa-eye':'detail-icon', 'fa-paper-plane':'ai-wa', 'fa-envelope':'ai-call', 'fa-file-pdf':'ai-danger' };
     const custPhone = (lk, id) => { const c = ((lk && lk.customers) || []).find(o => String(o.id) === String(id)); return c ? (c.phone || '') : ''; };
@@ -4883,6 +4893,7 @@
             <textarea id="waMsgBox" rows="7" style="width:100%;padding:9px 11px;border:1px solid #cbd5e1;border-radius:8px;font-family:inherit;font-size:12.5px;line-height:1.45;resize:vertical;color:#0f172a;background:#fff">${esc(defaultMsg)}</textarea>
             <div style="display:flex;justify-content:flex-end;align-items:center;margin-top:6px;flex-wrap:wrap;gap:8px">
               <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" id="waOpenWeb" style="border:0;background:#1e7e34;color:#fff;border-radius:6px;padding:6px 11px;font-size:12px;font-weight:700;cursor:pointer"><i class="fab fa-whatsapp"></i> Open WhatsApp Web</button>
                 <button type="button" id="waDlPng" style="border:1px solid #cbd5e1;background:#fff;color:#1e293b;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer"><i class="fas fa-download"></i> Save PNG</button>
                 <button type="button" id="waViewPdf" style="border:1px solid #cbd5e1;background:#fff;color:#1e293b;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer"><i class="fas fa-print"></i> Print / PDF</button>
               </div>
@@ -4902,6 +4913,20 @@
             if (dl && blob) dl.addEventListener('click', () => saveBlobFile(blob, fileName));
             const pdf = document.getElementById('waViewPdf');
             if (pdf) pdf.addEventListener('click', () => x.link ? window.open(x.link, '_blank') : saveBlobFile(blob, fileName));
+            const openWeb = document.getElementById('waOpenWeb');
+            if (openWeb) openWeb.addEventListener('click', () => {
+              const msg = (box || {}).value || defaultMsg;
+              // Start the clipboard write but do not await it: opening the tab
+              // must remain inside this click event for strict browsers.
+              if (blob && navigator.clipboard && window.ClipboardItem) {
+                try { navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); } catch (e) {}
+              }
+              const a = document.createElement('a');
+              a.href = waWebLink(phone, msg); a.target = '_blank'; a.rel = 'noopener';
+              document.body.appendChild(a); a.click(); a.remove();
+              Swal.close();
+              setTimeout(() => Swal.fire({ toast:true, position:'top-end', icon:'success', title:'WhatsApp Web opened — paste the receipt image with Ctrl+V / Cmd+V.', showConfirmButton:false, timer:5000 }), 80);
+            });
           },
           preConfirm: () => {
             const msg = (document.getElementById('waMsgBox') || {}).value || '';
