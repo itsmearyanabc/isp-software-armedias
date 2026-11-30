@@ -1,10 +1,10 @@
 
-    /* AR Medias design system (from armedias.com) */
+    /* AR Medias design system — aligned with AR Medias logo + Zoho CRM palette */
     :root {
-      --purple-1:#4B2A8C; --purple-2:#3B1F73; --purple-3:#1F1040; --violet:#7C4DD6;
+      --purple-1:#0D253F; --purple-2:#133357; --purple-3:#071628; --violet:#1570EF;
       --orange:#FF7A1A; --gold:#FFC93C; --cream:#FFF3D6;
-      --navy:#13213A; --ink:#1B1C19; --muted:#5d6470; --line:#e7e4dc; --soft:#f6f6f1;
-      --green:#556B2F; --green-2:#A9C46C;
+      --navy:#0D253F; --ink:#0F172A; --muted:#5d6470; --line:#E2E8F0; --soft:#F5F7FA;
+      --green:#2D5E18; --green-2:#4ADE80;
       --radius:18px;
     }
     * { box-sizing:border-box; margin:0; padding:0; }
@@ -29,7 +29,7 @@
     .btn-line { border-color:var(--navy); color:var(--navy); }
 
     /* nav */
-    .nav { position:sticky; top:0; z-index:50; background:rgba(31,16,64,.82); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border-bottom:1px solid rgba(255,255,255,.08); }
+    .nav { position:sticky; top:0; z-index:50; background:rgba(13,37,63,.90); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border-bottom:1px solid rgba(255,255,255,.1); }
     .nav .wrap { display:flex; align-items:center; gap:24px; height:68px; }
     .brand { display:flex; align-items:center; gap:10px; color:#fff; font-weight:800; letter-spacing:1.5px; font-size:15px; }
     .brand img { width:38px; height:38px; border-radius:9px; background:#fff; padding:2px; }

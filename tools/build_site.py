@@ -86,7 +86,7 @@ def layout(path, title, desc, body, jsonld=None, noindex=False):
         <p style="max-width:380px">AR Medias CRM is built by <a href="{MAIN}" style="display:inline;color:#fff;font-weight:700">AR Medias</a> — software, apps, CRM/ERP and AI automation for growing businesses. New Delhi, India.</p></div>
       <div><h4>Product</h4><a href="/features">Features &amp; guide</a><a href="/pricing">Pricing</a><a href="/enterprise">Enterprise</a><a href="/app">Sign in</a><a href="/app?signup">Start free trial</a></div>
       <div><h4>Solutions</h4><a href="/crm-for-isp">CRM for ISPs</a><a href="/billing-software-for-shops">Billing software for shops</a><a href="/crm-for-agencies">CRM for agencies</a>
-        <h4 style="margin-top:14px">AR Medias</h4><a href="{MAIN}">armedias.com</a><a href="{CONTACT}">Contact us</a></div>
+        <h4 style="margin-top:14px">AR Medias &amp; Legal</h4><a href="{MAIN}">armedias.com</a><a href="{CONTACT}">Contact us</a><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund">Refund &amp; Cancellation</a></div>
     </div>
     <div class="copy"><span>© <span class="yr"></span> AR Medias. All rights reserved.</span><span>CRM by <a href="{MAIN}" style="display:inline">AR Medias</a></span></div>
   </div></footer>
@@ -481,8 +481,38 @@ def build_industries():
         write(path, layout(path, f'{h1} — AR Medias CRM', f'{intro} {TRIAL_DAYS}-day free trial. Keywords: {kw}.'[:300], body, [org_ld(), app_ld()]))
 
 
+def build_legal():
+    pages = [
+        ('/terms', 'Terms of Service', 'Terms governing use of AR Medias CRM.',
+         '<h2>1. Acceptance of Terms</h2><p>By creating an account or using AR Medias CRM (crm.armedias.com), operated by AR Medias (New Delhi, India), you agree to these Terms of Service.</p>'
+         '<h2>2. Free Trial &amp; Subscriptions</h2><p>Every new business receives a 3-day free trial. Continued access after the trial requires an active Small Business or Enterprise subscription (6, 12, or 24 months).</p>'
+         '<h2>3. Account &amp; Data Ownership</h2><p>You retain full ownership of all customer, billing, and business data entered into your workspace. You may export or back up your data at any time.</p>'
+         '<h2>4. Acceptable Use</h2><p>You agree not to use the platform for unlawful spam, unauthorized access, or activities violating Indian IT and telecom laws.</p>'
+         '<h2>5. Contact</h2><p>Questions? Reach us via <a href="https://armedias.com/#contact" style="color:var(--violet);font-weight:700">armedias.com/#contact</a>.</p>'),
+        ('/privacy', 'Privacy Policy', 'How AR Medias CRM collects, stores, and protects your data.',
+         '<h2>1. Data We Collect</h2><p>We collect your business name, email address, phone number, and CRM operational records (customers, invoices, payments, leads, and support tickets) needed to provide the service.</p>'
+         '<h2>2. Storage &amp; Security</h2><p>Primary data is stored in isolated tenant tables on Supabase PostgreSQL with Row-Level Security, encrypted in transit over HTTPS, with optional backup sync to Google Sheets.</p>'
+         '<h2>3. Google Sign-In</h2><p>When you sign in with Google, we receive only your basic profile name and email address to authenticate your workspace.</p>'
+         '<h2>4. No Selling of Data</h2><p>AR Medias never sells or rents your business or customer data to third parties.</p>'),
+        ('/refund', 'Refund & Cancellation Policy', 'Subscription cancellation and refund terms for AR Medias CRM.',
+         '<h2>1. Free Trial</h2><p>We provide a 3-day free trial before any payment is required so you can evaluate all features risk-free.</p>'
+         '<h2>2. Cancellations</h2><p>You may cancel renewal at any time before your 6, 12, or 24-month billing cycle ends. Your workspace remains active until the end of the paid period.</p>'
+         '<h2>3. Refunds</h2><p>Duplicate charges or billing errors are refunded 100% within 5–7 business days. For subscription refund requests within 7 days of initial purchase, contact <a href="https://armedias.com/#contact" style="color:var(--violet);font-weight:700">armedias.com/#contact</a>.</p>')
+    ]
+    for path, title, desc, html_body in pages:
+        body = f"""  <header class="page-hero"><div class="wrap">
+    <div class="crumbs"><a href="/">Home</a> › {title}</div>
+    <h1>{title}</h1>
+    <p class="lead">{desc}</p>
+  </div></header>
+  <section><div class="wrap" style="max-width:820px">
+    <div class="card" style="line-height:1.8;display:grid;gap:14px">{html_body}</div>
+  </div></section>"""
+        write(path, layout(path, f'{title} — AR Medias CRM', desc, body, [org_ld()]))
+
+
 def build_sitemap():
-    paths = ['/', '/features', '/pricing', '/enterprise'] + [i[0] for i in INDUSTRIES]
+    paths = ['/', '/features', '/pricing', '/enterprise', '/terms', '/privacy', '/refund'] + [i[0] for i in INDUSTRIES]
     urls = ''.join(f'<url><loc>{SITE}{p}</loc><changefreq>weekly</changefreq><priority>{"1.0" if p == "/" else "0.8"}</priority></url>' for p in paths)
     with open(os.path.join(ROOT, 'sitemap.xml'), 'w') as f:
         f.write(f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>')
@@ -493,4 +523,4 @@ def build_sitemap():
 
 
 if __name__ == '__main__':
-    build_home(); build_features(); build_pricing(); build_enterprise(); build_industries(); build_sitemap()
+    build_home(); build_features(); build_pricing(); build_enterprise(); build_industries(); build_legal(); build_sitemap()
