@@ -4,18 +4,66 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="noindex, nofollow">
-  <title>Your bill — AR Medias CRM</title>
+  <title>Your Bill / Receipt — AR Medias CRM</title>
   <link rel="icon" type="image/png" href="/logo.png">
-  <style>html,body{margin:0;height:100%;background:#f4f5f7} iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="/config.js"></script>
+  <style>
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:#F5F7FA; color:#0F172A; padding:24px 16px; }
+    .card { max-width:680px; margin:0 auto; background:#fff; border:1px solid #E2E8F0; border-radius:14px; padding:28px; box-shadow:0 8px 30px rgba(13,37,63,0.08); }
+    .top { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; border-bottom:2px solid #0D253F; padding-bottom:16px; margin-bottom:20px; }
+    .brand { display:flex; align-items:center; gap:10px; }
+    .brand img { width:40px; height:40px; border-radius:8px; }
+    .brand h1 { font-size:20px; color:#0D253F; }
+    .badge { display:inline-block; padding:4px 12px; border-radius:999px; font-size:12px; font-weight:700; background:#EFF6FF; color:#1570EF; }
+    .badge.ok { background:#ECFDF3; color:#16A34A; }
+    .grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:20px; font-size:14px; }
+    .box { background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:12px 14px; }
+    .box small { display:block; color:#64748B; font-size:11px; text-transform:uppercase; font-weight:700; margin-bottom:4px; }
+    .amt { font-size:28px; font-weight:800; color:#0D253F; margin:12px 0; }
+    .actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:20px; }
+    .btn { border:none; border-radius:9px; padding:11px 18px; font-weight:700; font-size:14px; cursor:pointer; background:#1570EF; color:#fff; }
+    .btn.sec { background:#0D253F; }
+    @media print { body { background:#fff; padding:0; } .card { border:none; box-shadow:none; } .actions { display:none; } }
+    iframe { position:fixed; inset:0; width:100%; height:100%; border:0; }
+  </style>
 </head>
 <body>
-  <!-- Bill / receipt link: shows the document live from the CRM (nothing is stored as a file) -->
-  <iframe id="doc" title="Bill"></iframe>
-  <script src="/config.js"></script>
+  <div id="out"><p style="text-align:center;color:#64748B;padding:40px">Loading document…</p></div>
   <script>
-    var u = window.ARMEDIAS_APP_URL || '';
-    if (/^https:\/\/script\.google\.com\//.test(u) && /[?&]s=/.test(location.search)) document.getElementById('doc').src = u + location.search;
-    else document.body.innerHTML = '<p style="font-family:Arial;padding:40px;text-align:center;color:#555">This link is not valid.</p>';
+    (async function () {
+      var q = new URLSearchParams(location.search);
+      var co = q.get('co') || '', k = q.get('k') || '', id = q.get('id') || '', s = q.get('s') || '';
+      var out = document.getElementById('out');
+      if (co && k && id && window.supabase && window.ARMEDIAS_SUPABASE_URL && window.ARMEDIAS_SUPABASE_KEY && /^\d+$/.test(id)) {
+        try {
+          var sb = window.supabase.createClient(window.ARMEDIAS_SUPABASE_URL, window.ARMEDIAS_SUPABASE_KEY);
+          var res = await sb.rpc('get_public_doc', { p_co: co, p_kind: k, p_id: Number(id) });
+          if (res.data && res.data.success) {
+            var d = res.data, doc = d.doc || {}, cust = d.customer || {}, coInfo = d.company || {};
+            var isInv = d.kind === 'inv';
+            out.innerHTML = '<div class="card">' +
+              '<div class="top"><div class="brand"><img src="/logo.png" alt=""><div><h1>' + (coInfo.name || co) + '</h1><small style="color:#64748B">' + (coInfo.phone || '') + '</small></div></div>' +
+              '<span class="badge ' + (isInv && doc.status === 'paid' || !isInv ? 'ok' : '') + '">' + (isInv ? (doc.invoice_number || 'INVOICE') : (doc.receipt_number || 'RECEIPT')) + '</span></div>' +
+              '<div class="grid"><div class="box"><small>Customer</small><b>' + (cust.full_name || 'Customer') + '</b><br>' + (cust.phone || '') + '<br>' + (cust.address || '') + '</div>' +
+              '<div class="box"><small>' + (isInv ? 'Billing Month & Due Date' : 'Payment Date & Method') + '</small><b>' + (isInv ? (doc.billing_month || '-') : (doc.payment_date || '-')) + '</b><br>' + (isInv ? ('Due: ' + (doc.due_date || '-')) : ('Method: ' + (doc.payment_method || 'cash'))) + '</div></div>' +
+              '<div class="box"><small>' + (isInv ? 'Total Amount' : 'Amount Paid') + '</small><div class="amt">₹' + Number(isInv ? doc.total : doc.amount || 0).toLocaleString('en-IN') + '</div>' +
+              (isInv ? ('<div>Paid: ₹' + Number(doc.paid_amount || 0).toLocaleString('en-IN') + ' · <b>Balance Due: ₹' + Number(doc.balance || 0).toLocaleString('en-IN') + '</b></div>') : ('<div>Remaining Balance: <b>₹' + Number(cust.current_balance || 0).toLocaleString('en-IN') + '</b></div>')) +
+              '</div>' +
+              '<div class="actions"><button class="btn" onclick="window.print()">Print / Save as PDF</button></div>' +
+              '</div>';
+            return;
+          }
+        } catch (e) {}
+      }
+      var u = window.ARMEDIAS_APP_URL || '';
+      if (/^https:\/\/script\.google\.com\//.test(u) && s) {
+        document.body.innerHTML = '<iframe src="' + u + location.search + '" title="Bill"></iframe>';
+      } else {
+        out.innerHTML = '<p style="font-family:Arial;padding:40px;text-align:center;color:#555">This link is not valid.</p>';
+      }
+    })();
   </script>
 </body>
 </html>

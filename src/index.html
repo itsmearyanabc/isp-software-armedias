@@ -2254,6 +2254,21 @@
           await sb.from('tenant_settings').upsert({ tenant_id: tid, whatsapp_config: args[0] || {}, updated_at: new Date().toISOString() });
           return { success: true, message: 'WhatsApp settings saved' };
         }
+        if (fn === 'docInfo') {
+          const [kind, id] = args;
+          const k = kind === 'rcp' ? 'rcp' : 'inv';
+          const tbl = k === 'rcp' ? 'payments' : 'invoices';
+          const { data: doc } = await sb.from(tbl).select('*').eq('tenant_id', tid).eq('id', id).maybeSingle();
+          if (!doc) return { success: false, message: 'Document not found' };
+          const { data: cust } = await sb.from('customers').select('full_name,phone,current_balance').eq('tenant_id', tid).eq('id', doc.customer_id).maybeSingle();
+          const url = 'https://crm.armedias.com/b?co=' + encodeURIComponent(tid) + '&k=' + k + '&id=' + id;
+          const name = (cust && cust.full_name) || 'Customer';
+          const amt = Number(k === 'inv' ? doc.total : doc.amount || 0).toLocaleString('en-IN');
+          const msg = k === 'inv'
+            ? `Dear ${name},\n\nYour bill ${doc.invoice_number} for ₹${amt} is ready (due ${doc.due_date || '-'}).\nView / download your bill: ${url}\n\nThank you for your business — ${s.companyName}`
+            : `Dear ${name},\n\nThank you! We received ₹${amt} via ${doc.payment_method || 'cash'} (Receipt ${doc.receipt_number}).\nRemaining balance: ₹${Number((cust && cust.current_balance) || 0).toLocaleString('en-IN')}.\nView / download receipt: ${url}\n\nThank you — ${s.companyName}`;
+          return { success: true, url, phone: (cust && cust.phone) || '', message: msg };
+        }
         if (fn === 'recalcAllBalances') {
           return { success: true, message: 'Balances are up to date' };
         }
