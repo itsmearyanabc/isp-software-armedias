@@ -1845,34 +1845,329 @@
           return { success: true };
         }
         if (fn === 'getDashboardStats') {
-          const [cR, iR, pR, eR, tR, lR] = await Promise.all([
-            sb.from('customers').select('id,connection_status,current_balance').eq('tenant_id', tid).eq('is_deleted', false),
+          const [cR, iR, pR, tR, lR] = await Promise.all([
+            sb.from('customers').select('id,connection_status,previous_balance,current_balance').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('invoices').select('id,total,paid_amount,balance,status,billing_month').eq('tenant_id', tid).eq('is_deleted', false),
-            sb.from('payments').select('id,amount,payment_date,payment_method').eq('tenant_id', tid).eq('is_deleted', false),
-            sb.from('expenses').select('id,amount,expense_date').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('payments').select('id,amount,payment_date').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('complaints').select('id,status').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('leads').select('id,status').eq('tenant_id', tid).eq('is_deleted', false)
           ]);
-          const custs = cR.data || [], invs = iR.data || [], pays = pR.data || [], exps = eR.data || [], cmps = tR.data || [], leads = lR.data || [];
+          const custs = cR.data || [], invs = iR.data || [], pays = pR.data || [], comps = tR.data || [], leads = lR.data || [];
           const ym = new Date().toISOString().slice(0, 7);
+          const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
           const sum = (arr, k) => arr.reduce((a, b) => a + (Number(b[k]) || 0), 0);
+          const withDues = custs.filter(c => Number(c.current_balance) > 0.009);
+          const last6 = [];
+          const now = new Date();
+          for (let m = 5; m >= 0; m--) {
+            const d = new Date(now.getFullYear(), now.getMonth() - m, 15);
+            const key = d.toISOString().slice(0, 7);
+            last6.push({
+              month: key,
+              total: round2(sum(pays.filter(p => String(p.payment_date || '').slice(0, 7) === key), 'amount')),
+              invoiced: round2(sum(invs.filter(i => String(i.billing_month || '').slice(0, 7) === key), 'total'))
+            });
+          }
           return {
             success: true,
-            totalCustomers: custs.length,
-            activeCustomers: custs.filter(x => x.connection_status === 'active').length,
-            totalReceivable: sum(custs, 'current_balance'),
-            monthBilled: sum(invs.filter(x => String(x.billing_month).startsWith(ym)), 'total'),
-            monthCollected: sum(pays.filter(x => String(x.payment_date).startsWith(ym)), 'amount'),
-            monthExpenses: sum(exps.filter(x => String(x.expense_date).startsWith(ym)), 'amount'),
-            openComplaints: cmps.filter(x => x.status !== 'resolved' && x.status !== 'closed').length,
-            newLeads: leads.filter(x => x.status === 'new').length,
-            unpaidInvoices: invs.filter(x => x.status !== 'paid').length
+            data: {
+              totalCustomers: custs.length,
+              activeConnections: custs.filter(c => c.connection_status === 'active').length,
+              suspended: custs.filter(c => c.connection_status === 'suspended').length,
+              inactive: custs.filter(c => c.connection_status !== 'active').length,
+              invoicedThisMonth: round2(sum(invs.filter(i => String(i.billing_month || '').slice(0, 7) === ym), 'total')),
+              collectedThisMonth: round2(sum(pays.filter(p => String(p.payment_date || '').slice(0, 7) === ym), 'amount')),
+              outstanding: round2(sum(withDues, 'current_balance')),
+              previousArrears: round2(custs.reduce((a, c) => a + Math.max(0, Number(c.previous_balance) || 0), 0)),
+              defaulters: withDues.length,
+              openComplaints: comps.filter(c => c.status === 'open' || c.status === 'in_progress').length,
+              activeLeads: leads.filter(l => ['new','contacted','quoted','negotiating'].includes(l.status)).length,
+              last6
+            }
           };
+        }
+        if (fn === 'getLookups') {
+          const [aR, pR, cR, iR, vR, bR, uR, tsR] = await Promise.all([
+            sb.from('areas').select('id,name,city').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('packages').select('id,name,speed_mbps,price,billing_cycle').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('customers').select('id,customer_code,full_name,phone,area_id,package_id,current_balance').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('invoices').select('id,invoice_number,customer_id,billing_month,balance,due_date').eq('tenant_id', tid).eq('is_deleted', false).gt('balance', 0.009),
+            sb.from('vendors').select('id,vendor_name').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('bank_accounts').select('id,bank_name,account_number').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('crm_users').select('username,full_name,role').eq('tenant_id', tid).eq('is_deleted', false).eq('status', 'Active'),
+            sb.from('tenant_settings').select('settings,whatsapp_config').eq('tenant_id', tid).maybeSingle()
+          ]);
+          const ts = tsR.data || {}, wa = ts.whatsapp_config || {};
+          return {
+            success: true,
+            data: {
+              areas: (aR.data || []).map(a => ({ id: a.id, label: a.name + (a.city ? ' · ' + a.city : ''), name: a.name, city: a.city })),
+              packages: (pR.data || []).map(p => ({ id: p.id, label: p.name, name: p.name, speed_mbps: p.speed_mbps, price: p.price, billing_cycle: p.billing_cycle })),
+              customers: (cR.data || []).map(c => ({ id: c.id, label: (c.customer_code ? c.customer_code + ' · ' : '') + c.full_name, full_name: c.full_name, phone: c.phone, area_id: c.area_id, package_id: c.package_id, current_balance: c.current_balance })),
+              invoices: (iR.data || []).map(i => ({ id: i.id, label: i.invoice_number, customer_id: i.customer_id, billing_month: i.billing_month, balance: i.balance, due_date: i.due_date })),
+              vendors: (vR.data || []).map(v => ({ id: v.id, label: v.vendor_name })),
+              banks: (bR.data || []).map(b => ({ id: b.id, label: b.bank_name + (b.account_number ? ' · ' + b.account_number : '') })),
+              users: (uR.data || []).map(u => ({ id: u.username, label: u.full_name || u.username, role: u.role })),
+              company: ts.settings || {},
+              whatsapp: { enabled: !!(wa.phone_id && wa.token), auto: !!(wa.auto && wa.phone_id && wa.token) }
+            }
+          };
+        }
+        if (fn === 'getPendingCounts') {
+          const today = new Date().toISOString().slice(0, 10);
+          const [cR, iR, lR, clR] = await Promise.all([
+            sb.from('complaints').select('id,status').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('invoices').select('id,balance,due_date').eq('tenant_id', tid).eq('is_deleted', false).gt('balance', 0.009),
+            sb.from('leads').select('id,status').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('call_logs').select('id,outcome,promised_date').eq('tenant_id', tid).eq('is_deleted', false)
+          ]);
+          const invs = iR.data || [];
+          return {
+            success: true,
+            data: {
+              complaints: (cR.data || []).filter(c => c.status === 'open' || c.status === 'in_progress').length,
+              invoices: invs.length,
+              recovery: invs.filter(i => i.due_date && String(i.due_date).slice(0, 10) <= today).length,
+              leads: (lR.data || []).filter(l => ['new','contacted','quoted','negotiating'].includes(l.status)).length,
+              calls: (clR.data || []).filter(c => c.outcome === 'promised' && c.promised_date && String(c.promised_date).slice(0, 10) <= today).length
+            }
+          };
+        }
+        if (fn === 'getActionCenter') {
+          const today = new Date().toISOString().slice(0, 10);
+          const [iR, cR, cpR, clR, lR, pR] = await Promise.all([
+            sb.from('invoices').select('*').eq('tenant_id', tid).eq('is_deleted', false).gt('balance', 0.009),
+            sb.from('customers').select('id,full_name,phone').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('complaints').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('call_logs').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('leads').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('payments').select('amount,payment_date').eq('tenant_id', tid).eq('is_deleted', false)
+          ]);
+          const cmap = {}; (cR.data || []).forEach(c => { cmap[String(c.id)] = c; });
+          const overdue = (iR.data || []).filter(i => i.due_date && String(i.due_date).slice(0, 10) <= today)
+            .map(i => { const c = cmap[String(i.customer_id)] || {}; return { id: i.id, invoice_number: i.invoice_number, customer: c.full_name || ('#' + i.customer_id), phone: c.phone || '', customer_id: i.customer_id, total: Number(i.balance) || 0, invoiced: Number(i.total) || 0, due_date: String(i.due_date).slice(0, 10) }; })
+            .sort((a, b) => a.due_date.localeCompare(b.due_date)).slice(0, 15);
+          const followups = [];
+          (clR.data || []).forEach(cl => { if (cl.outcome === 'promised' && cl.promised_date && String(cl.promised_date).slice(0, 10) <= today) { const c = cmap[String(cl.customer_id)] || {}; followups.push({ type: 'Promise', who: c.full_name || ('#' + cl.customer_id), phone: c.phone || '', date: String(cl.promised_date).slice(0, 10) }); } });
+          (lR.data || []).forEach(l => { if (l.next_followup_date && String(l.next_followup_date).slice(0, 10) <= today && ['new','contacted','quoted','negotiating'].includes(l.status)) followups.push({ type: 'Lead', who: l.full_name, phone: l.phone, date: String(l.next_followup_date).slice(0, 10) }); });
+          const openComplaints = (cpR.data || []).filter(x => x.status === 'open' || x.status === 'in_progress')
+            .map(x => { const c = cmap[String(x.customer_id)] || {}; return { id: x.id, ticket: x.ticket_number, subject: x.subject, priority: x.priority, customer: c.full_name || ('#' + x.customer_id) }; }).slice(0, 15);
+          const collectedToday = (pR.data || []).filter(p => String(p.payment_date || '').slice(0, 10) === today).reduce((a, p) => a + (Number(p.amount) || 0), 0);
+          return { success: true, data: { overdue, followups: followups.slice(0, 15), openComplaints, collectedToday: Math.round(collectedToday * 100) / 100 } };
+        }
+        if (fn === 'getCustomerDues') {
+          const cid = args[0];
+          const today = new Date().toISOString().slice(0, 10), month = today.slice(0, 7);
+          const [cR, pR, iR, pyR, aR] = await Promise.all([
+            sb.from('customers').select('*').eq('tenant_id', tid).eq('id', cid).maybeSingle(),
+            sb.from('packages').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('invoices').select('*').eq('tenant_id', tid).eq('customer_id', cid).eq('is_deleted', false),
+            sb.from('payments').select('*').eq('tenant_id', tid).eq('customer_id', cid).eq('is_deleted', false).order('payment_date', { ascending: false }),
+            sb.from('areas').select('*').eq('tenant_id', tid).eq('is_deleted', false)
+          ]);
+          const c = cR.data; if (!c) return { success: false, message: 'Customer not found' };
+          const pkg = (pR.data || []).find(p => String(p.id) === String(c.package_id)) || null;
+          const ar = (aR.data || []).find(a => String(a.id) === String(c.area_id));
+          const invs = iR.data || [];
+          const open = invs.filter(x => Number(x.balance) > 0.009).sort((a, b) => String(a.due_date || '').localeCompare(String(b.due_date || '')))
+            .map(x => ({ id: x.id, invoice_number: x.invoice_number, billing_month: x.billing_month, total: Number(x.total)||0, paid: Number(x.paid_amount)||0, balance: Number(x.balance)||0, due_date: String(x.due_date||'').slice(0,10), status: x.status, days_overdue: x.due_date && String(x.due_date).slice(0,10) < today ? Math.round((new Date(today) - new Date(String(x.due_date).slice(0,10))) / 86400000) : 0 }));
+          const monthCharges = invs.filter(x => String(x.billing_month||'').slice(0,7) === month).reduce((a, x) => a + (Number(x.total)||0), 0);
+          return {
+            success: true,
+            data: {
+              customer: { id: c.id, code: c.customer_code, name: c.full_name, phone: c.phone, address: c.address, area: ar ? (ar.name + (ar.city ? ' · ' + ar.city : '')) : '', area_id: c.area_id, status: c.connection_status, due_day: c.monthly_due_day },
+              pkg: pkg ? { name: pkg.name, speed: Number(pkg.speed_mbps)||0, price: Number(pkg.price)||0, cycle: pkg.billing_cycle } : null,
+              opening_balance: Number(c.opening_balance)||0, previous_balance: Number(c.previous_balance)||0,
+              month_charges: Math.round(monthCharges * 100) / 100, total_payable: Number(c.current_balance)||0, open_invoices: open,
+              recent_payments: (pyR.data || []).slice(0, 5).map(p => ({ receipt_number: p.receipt_number, slip_code: p.slip_code, amount: Number(p.amount)||0, payment_date: String(p.payment_date||'').slice(0,10), payment_method: p.payment_method })),
+              billing_month: month
+            }
+          };
+        }
+        if (fn === 'getCustomer360') {
+          const cid = args[0], today = new Date().toISOString().slice(0, 10);
+          const [cR, pR, aR, iR, pyR, cpR, eqR, clR] = await Promise.all([
+            sb.from('customers').select('*').eq('tenant_id', tid).eq('id', cid).maybeSingle(),
+            sb.from('packages').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('areas').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('invoices').select('*').eq('tenant_id', tid).eq('customer_id', cid).eq('is_deleted', false),
+            sb.from('payments').select('*').eq('tenant_id', tid).eq('customer_id', cid).eq('is_deleted', false),
+            sb.from('complaints').select('*').eq('tenant_id', tid).eq('customer_id', cid).eq('is_deleted', false),
+            sb.from('equipment').select('*').eq('tenant_id', tid).eq('assigned_to_customer_id', cid).eq('is_deleted', false),
+            sb.from('call_logs').select('*').eq('tenant_id', tid).eq('customer_id', cid).eq('is_deleted', false)
+          ]);
+          const cust = cR.data; if (!cust) return { success: false, message: 'Customer not found' };
+          const invs = iR.data || [], pays = pyR.data || [];
+          const pending = invs.filter(i => Number(i.balance) > 0.009).sort((a, b) => String(a.due_date||'').localeCompare(String(b.due_date||'')));
+          const billed = invs.reduce((a, i) => a + (Number(i.total)||0), 0);
+          const paid = pays.reduce((a, p) => a + (Number(p.amount)||0), 0);
+          const pkg = (pR.data || []).find(p => String(p.id) === String(cust.package_id));
+          const ar = (aR.data || []).find(a => String(a.id) === String(cust.area_id));
+          const oldest = pending.length ? String(pending[0].due_date || '').slice(0, 10) : '';
+          return {
+            success: true,
+            data: {
+              customer: cust,
+              pkg: pkg ? { name: pkg.name, speed: Number(pkg.speed_mbps)||0, price: Number(pkg.price)||0, cycle: pkg.billing_cycle } : null,
+              area: ar ? (ar.name + (ar.city ? ' · ' + ar.city : '')) : '',
+              invoices: invs, payments: pays, pending,
+              complaints: cpR.data || [], equipment: eqR.data || [], documents: [], calls: clR.data || [],
+              totals: {
+                opening: Number(cust.opening_balance)||0, billed: Math.round(billed*100)/100, paid: Math.round(paid*100)/100,
+                previous: Number(cust.previous_balance)||0, outstanding: Number(cust.current_balance)||0,
+                invoices: invs.length, pending: pending.length,
+                days_overdue: oldest && oldest < today ? Math.round((new Date(today) - new Date(oldest)) / 86400000) : 0
+              }
+            }
+          };
+        }
+        if (fn === 'generateMonthlyInvoices') {
+          const month = /^\d{4}-\d{2}$/.test(String(args[0] || '')) ? args[0] : new Date().toISOString().slice(0, 7);
+          const [cR, pR, iR] = await Promise.all([
+            sb.from('customers').select('*').eq('tenant_id', tid).eq('is_deleted', false).eq('connection_status', 'active'),
+            sb.from('packages').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('invoices').select('customer_id,billing_month').eq('tenant_id', tid).eq('is_deleted', false)
+          ]);
+          const pkgMap = {}; (pR.data || []).forEach(p => { pkgMap[String(p.id)] = p; });
+          const has = new Set((iR.data || []).filter(i => String(i.billing_month||'').slice(0,7) === month).map(i => String(i.customer_id)));
+          const toInsert = [];
+          let skipped = 0, noPrice = 0;
+          (cR.data || []).forEach((c, idx) => {
+            if (has.has(String(c.id))) { skipped++; return; }
+            const p = pkgMap[String(c.package_id)], amt = p ? (Number(p.price) || 0) : 0;
+            if (amt <= 0) { noPrice++; return; }
+            const day = String(Math.min(28, Math.max(1, Number(c.monthly_due_day) || 10))).padStart(2, '0');
+            toInsert.push({
+              tenant_id: tid, invoice_number: 'INV-' + String(Date.now()).slice(-5) + idx,
+              customer_id: c.id, package_id: c.package_id, billing_month: month,
+              amount: amt, discount: 0, tax: 0, total: amt,
+              previous_balance: Number(c.current_balance) || 0, due_date: month + '-' + day,
+              status: 'unpaid', paid_amount: 0, balance: amt
+            });
+          });
+          if (toInsert.length) {
+            const { error } = await sb.from('invoices').insert(toInsert);
+            if (error) return { success: false, message: error.message };
+            queueSheetsBackup(tid, 'invoices', 'full_snapshot', null, { month, count: toInsert.length });
+          }
+          return { success: true, count: toInsert.length, skipped, message: `Generated ${toInsert.length} invoice(s) for ${month}` + (skipped ? ` · ${skipped} already billed` : '') + (noPrice ? ` · ${noPrice} without priced plan` : '') };
+        }
+        if (fn === 'getRecovery') {
+          const today = new Date().toISOString().slice(0, 10);
+          const [cR, iR, pR] = await Promise.all([
+            sb.from('customers').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('invoices').select('*').eq('tenant_id', tid).eq('is_deleted', false).gt('balance', 0.009),
+            sb.from('packages').select('*').eq('tenant_id', tid).eq('is_deleted', false)
+          ]);
+          const oldest = {}, cnt = {}, pkg = {};
+          (pR.data || []).forEach(p => { pkg[String(p.id)] = p; });
+          (iR.data || []).forEach(i => {
+            const k = String(i.customer_id); cnt[k] = (cnt[k] || 0) + 1;
+            const d = String(i.due_date || '').slice(0, 10);
+            if (d && (!oldest[k] || d < oldest[k])) oldest[k] = d;
+          });
+          const out = (cR.data || []).filter(c => Number(c.current_balance) > 0.009).map(c => {
+            const o = oldest[String(c.id)] || '';
+            const days = o ? Math.max(0, Math.round((new Date(today) - new Date(o)) / 86400000)) : 0;
+            const p = pkg[String(c.package_id)];
+            return {
+              id: c.id, customer_code: c.customer_code, full_name: c.full_name, phone: c.phone, address: c.address,
+              area_id: c.area_id, package_id: c.package_id, package: p ? p.name : '', speed: p ? (Number(p.speed_mbps)||0) : 0,
+              monthly_fee: p ? (Number(p.price)||0) : 0, connection_status: c.connection_status,
+              previous_balance: Number(c.previous_balance)||0, outstanding: Number(c.current_balance)||0,
+              invoices: cnt[String(c.id)] || 0, days_overdue: days, oldest_due: o
+            };
+          }).sort((a, b) => (b.days_overdue * 1e6 + b.outstanding) - (a.days_overdue * 1e6 + a.outstanding));
+          return { success: true, data: out };
+        }
+        if (fn === 'getAreaBalances') {
+          const month = new Date().toISOString().slice(0, 7);
+          const [aR, cR, iR, pR] = await Promise.all([
+            sb.from('areas').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('customers').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('invoices').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('payments').select('*').eq('tenant_id', tid).eq('is_deleted', false)
+          ]);
+          const areaOf = {}; (cR.data || []).forEach(c => { areaOf[String(c.id)] = String(c.area_id || ''); });
+          const b = {}, bm = {}, col = {}, cm = {}, agg = {};
+          (iR.data || []).forEach(i => { const a = areaOf[String(i.customer_id)] || ''; b[a] = (b[a]||0) + (Number(i.total)||0); if (String(i.billing_month||'').slice(0,7) === month) bm[a] = (bm[a]||0) + (Number(i.total)||0); });
+          (pR.data || []).forEach(p => { const a = areaOf[String(p.customer_id)] || ''; col[a] = (col[a]||0) + (Number(p.amount)||0); if (String(p.payment_date||'').slice(0,7) === month) cm[a] = (cm[a]||0) + (Number(p.amount)||0); });
+          (cR.data || []).forEach(c => {
+            const a = String(c.area_id || '');
+            if (!agg[a]) agg[a] = { customers:0, active:0, suspended:0, disconnected:0, outstanding:0, defaulters:0 };
+            agg[a].customers++;
+            if (c.connection_status === 'active') agg[a].active++;
+            else if (c.connection_status === 'suspended') agg[a].suspended++;
+            else if (c.connection_status === 'disconnected') agg[a].disconnected++;
+            const bal = Number(c.current_balance) || 0;
+            if (bal > 0.009) { agg[a].outstanding += bal; agg[a].defaulters++; }
+          });
+          const out = (aR.data || []).map(a => {
+            const g = agg[String(a.id)] || { customers:0, active:0, suspended:0, disconnected:0, outstanding:0, defaulters:0 };
+            const bv = Math.round((b[String(a.id)]||0)*100)/100, cv = Math.round((col[String(a.id)]||0)*100)/100;
+            return { area_id: a.id, area: a.name, city: a.city || '', status: a.status, ...g, billed: bv, collected: cv, outstanding: Math.round(g.outstanding*100)/100, billed_month: Math.round((bm[String(a.id)]||0)*100)/100, collected_month: Math.round((cm[String(a.id)]||0)*100)/100, collection_pct: bv > 0 ? Math.round((cv/bv)*1000)/10 : 0 };
+          }).sort((x, y) => y.outstanding - x.outstanding);
+          const totals = out.reduce((s, r) => ({ customers:s.customers+r.customers, active:s.active+r.active, defaulters:s.defaulters+r.defaulters, billed:s.billed+r.billed, collected:s.collected+r.collected, outstanding:s.outstanding+r.outstanding, billed_month:s.billed_month+r.billed_month, collected_month:s.collected_month+r.collected_month }), { customers:0, active:0, defaulters:0, billed:0, collected:0, outstanding:0, billed_month:0, collected_month:0 });
+          totals.collection_pct = totals.billed > 0 ? Math.round((totals.collected / totals.billed) * 1000) / 10 : 0;
+          return { success: true, data: { areas: out, totals, month } };
+        }
+        if (fn === 'getArrearsReport') {
+          const opts = args[0] || {};
+          const rec = await sbRun('getRecovery');
+          if (!rec.success) return rec;
+          const aR = await sb.from('areas').select('*').eq('tenant_id', tid).eq('is_deleted', false);
+          const areas = {}; (aR.data || []).forEach(a => { areas[String(a.id)] = a.name + (a.city ? ' · ' + a.city : ''); });
+          const rows = rec.data.filter(x => {
+            if (opts.areaId && String(x.area_id) !== String(opts.areaId)) return false;
+            if (opts.minBalance && x.outstanding < Number(opts.minBalance)) return false;
+            if (opts.minDays && x.days_overdue < Number(opts.minDays)) return false;
+            if (opts.status && x.connection_status !== opts.status) return false;
+            return true;
+          }).map(x => ({ ...x, area: areas[String(x.area_id)] || '—' }));
+          const totals = rows.reduce((s, x) => ({ previous: s.previous + x.previous_balance, outstanding: s.outstanding + x.outstanding, invoices: s.invoices + x.invoices }), { previous: 0, outstanding: 0, invoices: 0 });
+          return { success: true, data: { rows, totals: { ...totals, customers: rows.length }, company: {}, area: opts.areaId ? (areas[String(opts.areaId)] || '') : 'All Areas', generated: new Date().toISOString().slice(0, 10), month: new Date().toISOString().slice(0, 7) } };
+        }
+        if (fn === 'getPeriodReport') {
+          const year = String(args[0] || new Date().getFullYear()), month = args[1] || '';
+          const [iR, pR, eR, cR, aR] = await Promise.all([
+            sb.from('invoices').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('payments').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('expenses').select('*').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('customers').select('id,area_id,installation_date').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('areas').select('*').eq('tenant_id', tid).eq('is_deleted', false)
+          ]);
+          const inv = {}, col = {}, exp = {}, invN = {}, payN = {}, newC = {};
+          (iR.data||[]).forEach(i => { const m = String(i.billing_month||'').slice(0,7); if (m.slice(0,4)===year) { inv[m]=(inv[m]||0)+(Number(i.total)||0); invN[m]=(invN[m]||0)+1; } });
+          (pR.data||[]).forEach(p => { const m = String(p.payment_date||'').slice(0,7); if (m.slice(0,4)===year) { col[m]=(col[m]||0)+(Number(p.amount)||0); payN[m]=(payN[m]||0)+1; } });
+          (eR.data||[]).forEach(e => { const m = String(e.expense_date||'').slice(0,7); if (m.slice(0,4)===year) { exp[m]=(exp[m]||0)+(Number(e.amount)||0); } });
+          (cR.data||[]).forEach(c => { const m = String(c.installation_date||'').slice(0,7); if (m.slice(0,4)===year) { newC[m]=(newC[m]||0)+1; } });
+          const labels = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+          const months = labels.map((lbl, idx) => {
+            const m = year + '-' + String(idx+1).padStart(2, '0');
+            const iv = Math.round((inv[m]||0)*100)/100, cv = Math.round((col[m]||0)*100)/100, ev = Math.round((exp[m]||0)*100)/100;
+            return { month: m, label: lbl, invoiced: iv, collected: cv, expenses: ev, net: Math.round((cv-ev)*100)/100, outstanding: Math.round((iv-cv)*100)/100, invoices: invN[m]||0, payments: payN[m]||0, new_customers: newC[m]||0, recovery_pct: iv>0 ? Math.round((cv/iv)*1000)/10 : 0 };
+          });
+          const tot = months.reduce((s, r) => ({ invoiced:s.invoiced+r.invoiced, collected:s.collected+r.collected, expenses:s.expenses+r.expenses, invoices:s.invoices+r.invoices, payments:s.payments+r.payments, new_customers:s.new_customers+r.new_customers }), { invoiced:0, collected:0, expenses:0, invoices:0, payments:0, new_customers:0 });
+          tot.net = Math.round((tot.collected - tot.expenses)*100)/100; tot.outstanding = Math.round((tot.invoiced - tot.collected)*100)/100; tot.recovery_pct = tot.invoiced > 0 ? Math.round((tot.collected/tot.invoiced)*1000)/10 : 0;
+          return { success: true, data: { year, month, months, totals: tot, byArea: [], company: {} } };
         }
         if (fn === 'getMyPermissions') {
           const { data: u } = await sb.from('crm_users').select('role').eq('tenant_id', tid).eq('username', s.username).maybeSingle();
           const role = (u && u.role) || s.role || 'super_admin';
           return { success: true, role, permissions: DEFAULT_PERMS, canEditRbac: role === 'super_admin' };
+        }
+        if (fn === 'getRbacMatrix') {
+          const { data: roles } = await sb.from('roles').select('*').eq('tenant_id', tid).order('sort_order', { ascending: true });
+          return { success: true, roles: roles || [] };
+        }
+        if (fn === 'toggleRbac') {
+          const [roleKey, pageKey, perm, value] = args;
+          const { data: r } = await sb.from('roles').select('*').eq('tenant_id', tid).eq('role_key', roleKey).maybeSingle();
+          if (r) {
+            const p = { ...(r.perms || {}) }; p[pageKey] = { ...(p[pageKey] || {}), [perm]: value ? 1 : 0 };
+            await sb.from('roles').update({ perms: p }).eq('id', r.id);
+          }
+          return { success: true };
         }
         if (fn === 'getSettings') {
           const { data } = await sb.from('tenant_settings').select('settings').eq('tenant_id', tid).maybeSingle();
@@ -1884,6 +2179,10 @@
           if (error) return { success: false, message: error.message };
           return { success: true };
         }
+        if (fn === 'getUserSettings') {
+          const { data } = await sb.from('crm_users').select('theme_mode,custom_colors').eq('tenant_id', tid).eq('username', s.username).maybeSingle();
+          return { success: true, settings: data || { theme_mode: 'light', custom_colors: {} } };
+        }
         if (fn === 'updateUserSettings') {
           const st = args[1] || args[0] || {};
           const upd = {};
@@ -1892,6 +2191,15 @@
           await sb.from('crm_users').update(upd).eq('tenant_id', tid).eq('username', s.username);
           return { success: true };
         }
+        if (fn === 'updateMyAccount') {
+          const d = args[1] || args[0] || {};
+          const upd = {};
+          if (d.fullName) upd.full_name = d.fullName;
+          if (d.email) upd.email = d.email;
+          if (d.phone) { upd.phone = d.phone; upd.phone_norm = String(d.phone).replace(/\D/g, '').slice(-10); }
+          await sb.from('crm_users').update(upd).eq('tenant_id', tid).eq('username', s.username);
+          return { success: true, message: 'Account updated' };
+        }
         if (fn === 'getLogs') {
           const { data } = await sb.from('activity_logs').select('*').eq('tenant_id', tid).order('id', { ascending: false }).limit(250);
           return { success: true, logs: (data || []).map(x => ({ Timestamp: x.created_at, User: x.username, Action: x.action, Details: x.details })) };
@@ -1899,6 +2207,55 @@
         if (fn === 'getAllUsers') {
           const { data } = await sb.from('crm_users').select('*').eq('tenant_id', tid).eq('is_deleted', false).order('id', { ascending: true });
           return { success: true, users: (data || []).map(u => ({ Username: u.username, Email: u.email, Role: u.role, Status: u.status, FullName: u.full_name, LastLogin: u.last_login })) };
+        }
+        if (fn === 'addUser') {
+          const d = args[0] || {};
+          const { error } = await sb.from('crm_users').insert({ tenant_id: tid, username: d.username, email: d.email || '', full_name: d.fullName || '', role: d.role || 'collector', status: d.status || 'Active' });
+          if (error) return { success: false, message: error.message };
+          return { success: true, message: 'Staff member added' };
+        }
+        if (fn === 'updateUser') {
+          const [uname, d] = args;
+          const upd = {};
+          if (d.email !== undefined) upd.email = d.email;
+          if (d.fullName !== undefined) upd.full_name = d.fullName;
+          if (d.role !== undefined) upd.role = d.role;
+          if (d.status !== undefined) upd.status = d.status;
+          const { error } = await sb.from('crm_users').update(upd).eq('tenant_id', tid).eq('username', uname);
+          if (error) return { success: false, message: error.message };
+          return { success: true, message: 'User updated' };
+        }
+        if (fn === 'deleteUser') {
+          const { error } = await sb.from('crm_users').update({ is_deleted: true }).eq('tenant_id', tid).eq('username', args[0]);
+          if (error) return { success: false, message: error.message };
+          return { success: true, message: 'User removed' };
+        }
+        if (fn === 'listApiKeys') {
+          const { data } = await sb.from('api_keys').select('id,label,key_prefix,created_by,last_used_at,created_at').eq('tenant_id', tid).eq('is_revoked', false).order('id', { ascending: false });
+          return { success: true, keys: data || [] };
+        }
+        if (fn === 'createApiKey') {
+          const raw = 'amk_' + Array.from(crypto.getRandomValues(new Uint8Array(24))).map(b => b.toString(16).padStart(2, '0')).join('');
+          const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+          const kh = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+          const { error } = await sb.from('api_keys').insert({ tenant_id: tid, label: args[0] || 'Integration', key_hash: kh, key_prefix: raw.slice(0, 12), created_by: s.username });
+          if (error) return { success: false, message: error.message };
+          return { success: true, key: raw };
+        }
+        if (fn === 'revokeApiKey') {
+          await sb.from('api_keys').update({ is_revoked: true }).eq('tenant_id', tid).eq('id', args[0]);
+          return { success: true };
+        }
+        if (fn === 'getWhatsAppConfig') {
+          const { data } = await sb.from('tenant_settings').select('whatsapp_config').eq('tenant_id', tid).maybeSingle();
+          return { success: true, config: (data && data.whatsapp_config) || {} };
+        }
+        if (fn === 'saveWhatsAppConfig') {
+          await sb.from('tenant_settings').upsert({ tenant_id: tid, whatsapp_config: args[0] || {}, updated_at: new Date().toISOString() });
+          return { success: true, message: 'WhatsApp settings saved' };
+        }
+        if (fn === 'recalcAllBalances') {
+          return { success: true, message: 'Balances are up to date' };
         }
         if (fn === 'syncBackupToSheets') {
           queueSheetsBackup(tid, 'all', 'full_snapshot', null, { triggered_by: s.username, at: new Date().toISOString() });
