@@ -2143,7 +2143,7 @@
           };
         }
         if (fn === 'getLookups') {
-          const [aR, pR, cR, iR, vR, bR, uR, tsR] = await Promise.all([
+          const [aR, pR, cR, iR, vR, bR, uR, tsR, waR] = await Promise.all([
             sb.from('areas').select('id,name,city').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('packages').select('id,name,speed_mbps,price,billing_cycle').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('customers').select('id,customer_code,full_name,phone,email,area_id,package_id,previous_balance,current_balance,connection_status').eq('tenant_id', tid).eq('is_deleted', false),
@@ -2151,9 +2151,10 @@
             sb.from('vendors').select('id,vendor_name').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('bank_accounts').select('id,bank_name,account_number').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('crm_users').select('username,full_name,role').eq('tenant_id', tid).eq('is_deleted', false).eq('status', 'Active'),
-            sb.from('tenant_settings').select('settings,whatsapp_config').eq('tenant_id', tid).maybeSingle()
+            sb.from('tenant_settings').select('settings').eq('tenant_id', tid).maybeSingle(),
+            sb.rpc('get_whatsapp_config')
           ]);
-          const ts = tsR.data || {}, wa = ts.whatsapp_config || {};
+          const ts = tsR.data || {}, wa = (waR.data && waR.data.success && waR.data.data) || {};
           return {
             success: true,
             data: {
@@ -2165,7 +2166,7 @@
               banks: (bR.data || []).map(b => ({ id: b.id, label: b.bank_name + (b.account_number ? ' · ' + b.account_number : '') })),
               users: (uR.data || []).map(u => ({ id: u.username, label: u.username + ' (' + u.role + ')', role: u.role })),
               company: ts.settings || {},
-              whatsapp: { enabled: !!(wa.phone_id && wa.token), auto: !!(wa.auto && wa.phone_id && wa.token) }
+              whatsapp: { enabled: !!(wa.phone_id && wa.token_saved), auto: !!(wa.auto && wa.phone_id && wa.token_saved) }
             }
           };
         }
@@ -2590,15 +2591,13 @@
           return { success: true, message: 'API key revoked' };
         }
         if (fn === 'getWhatsAppConfig') {
-          const { data } = await sb.from('tenant_settings').select('whatsapp_config').eq('tenant_id', tid).maybeSingle();
-          const c = (data && data.whatsapp_config) || {};
-          return { success: true, data: { phone_id: c.phone_id || '', token_saved: !!c.token, token_hint: c.token ? ('…' + String(c.token).slice(-4)) : '', template: c.template || 'invoice_bill', receipt_template: c.receipt_template || 'payment_receipt', lang: c.lang || 'en', auto: !!c.auto, number: c.number || '' } };
+          const { data, error } = await sb.rpc('get_whatsapp_config');
+          return error ? { success:false, message:error.message } : data;
         }
         if (fn === 'saveWhatsAppConfig') {
           const cfg = args[1] !== undefined ? args[1] : (args[0] || {});
-          const payload = cfg.disconnect ? {} : cfg;
-          await sb.from('tenant_settings').upsert({ tenant_id: tid, whatsapp_config: payload, updated_at: new Date().toISOString() });
-          return { success: true, message: cfg.disconnect ? 'WhatsApp disconnected' : 'WhatsApp settings saved' };
+          const { data, error } = await sb.rpc('save_whatsapp_config', { p: cfg });
+          return error ? { success:false, message:error.message } : data;
         }
         if (fn === 'docInfo') {
           const kind = args[1], id = args[2];
@@ -4959,6 +4958,21 @@
       }).catch(err => Swal.fire({ icon:'error', title:'Error', text:err.message }));
     };
 
+    // Official Meta route: browser renders the branded image, then uploads it
+    // directly to our same-origin worker. The worker owns the Meta token and
+    // sends the image through an approved utility template.
+    const sendOfficialWhatsApp = async (kind, id, currentUser) => {
+      const info = await gsRun('docInfo', currentUser, kind, id);
+      if (!info || !info.success) return info || { success:false, message:'Document not found' };
+      const blob = await renderDocPngBlob(kind, info);
+      if (!blob) return { success:false, message:'Could not prepare the receipt image' };
+      const session = sb && (await sb.auth.getSession()).data.session;
+      if (!session || !session.access_token) return { success:false, message:'Please sign in again' };
+      const fd = new FormData(); fd.set('kind', (kind === 'receipt' || kind === 'rcp') ? 'rcp' : 'inv'); fd.set('id', String(id)); fd.set('image', new File([blob], (info.doc_number || 'document') + '.png', { type:'image/png' }));
+      const res = await fetch('/api/whatsapp/send', { method:'POST', headers:{ Authorization:'Bearer ' + session.access_token }, body:fd });
+      return await res.json();
+    };
+
     // payment receipt → WhatsApp: official API if connected, otherwise Receipt Image + editable message
     const sendReceiptWA = (row, currentUser, lk) => {
       const phone = custPhone(lk, row.customer_id), name = custName(lk, row.customer_id);
@@ -4967,7 +4981,7 @@
         Swal.fire({ icon:'question', title:'Send receipt ' + row.receipt_number + '?', text:'A receipt image will be sent to ' + name + ' through your WhatsApp Business number.', showCancelButton:true, confirmButtonText:'Send', confirmButtonColor:'#1e7e34' })
           .then(res => { if (!res.isConfirmed) return;
             Swal.fire({ toast:true, position:'top-end', icon:'info', title:'Sending receipt…', showConfirmButton:false, timer:2500 });
-            gsRun('sendReceiptWhatsApp', currentUser, row.id).then(x => Swal.fire({ icon:(x && x.success) ? 'success' : 'warning', title:(x && x.success) ? 'Sent' : 'Not sent', text:(x && x.message) || 'Failed', timer:(x && x.success) ? 2200 : undefined, showConfirmButton:!(x && x.success) })); });
+            sendOfficialWhatsApp('receipt', row.id, currentUser).then(x => Swal.fire({ icon:(x && x.success) ? 'success' : 'warning', title:(x && x.success) ? 'Sent' : 'Not sent', text:(x && x.message) || 'Failed', timer:(x && x.success) ? 2200 : undefined, showConfirmButton:!(x && x.success) })); });
         return;
       }
       pdfToWhatsApp('receipt', row.id, phone, name, null, currentUser);
@@ -4988,8 +5002,7 @@
       };
       const viaApi = () => {
         Swal.fire({ toast:true, position:'top-end', icon:'info', title:'Sending on WhatsApp…', showConfirmButton:false, timer:2500 });
-        const apiFn = isPayWithId ? 'sendReceiptWhatsApp' : 'sendInvoiceWhatsApp';
-        gsRun(apiFn, currentUser, docId).then(x => Swal.fire({ toast:true, position:'top-end', icon:(x && x.success) ? 'success' : 'warning', title:(x && x.message) || 'WhatsApp failed', showConfirmButton:!(x && x.success), timer:(x && x.success) ? 3000 : undefined }));
+        sendOfficialWhatsApp(docKind, docId, currentUser).then(x => Swal.fire({ toast:true, position:'top-end', icon:(x && x.success) ? 'success' : 'warning', title:(x && x.message) || 'WhatsApp failed', showConfirmButton:!(x && x.success), timer:(x && x.success) ? 3000 : undefined }));
       };
       if (WA.enabled && WA.auto) { viaApi(); return true; }
       const f = form || {}, phone = r.customer_phone || custPhone(lk, f.customer_id), cname = r.customer_name || custName(lk, f.customer_id);
@@ -5140,7 +5153,7 @@
         actions:[
           {k:'pay', icon:'fa-money-bill-wave', label:'Record Payment', primary:true, type:'form', module:'payments', prefill:r=>({invoice_id:r.id, customer_id:r.customer_id, amount:r.balance}), when:r=>(Number(r.balance)||0)>0.009, gate:{page:'payments',perm:'a'}},
           {k:'remind', icon:'fa-whatsapp', label:'Send Reminder', type:'wa', phone:(r,lk)=>custPhone(lk,r.customer_id), msg:(r,lk)=>`Dear ${custName(lk,r.customer_id)}, invoice ${r.invoice_number} (${r.billing_month}) — previous balance ${fmtMoney(r.previous_balance)}, this month ${fmtMoney(r.total)}, payable now ${fmtMoney(r.balance)}, due ${String(r.due_date||'').slice(0,10)}. Kindly clear it ${P.dun}. Thank you.`, when:r=>(Number(r.balance)||0)>0.009},
-          {k:'wasend', icon:'fa-paper-plane', label:'Send bill on WhatsApp (API)', type:'fn', fn:'sendInvoiceWhatsApp', args:r=>[r.id], when:()=>WA.enabled, confirm:'Send this bill to the customer on WhatsApp?', confirmText:'A PDF bill is sent through your WhatsApp Business number.', gate:{page:'invoices',perm:'v'}},
+          {k:'wasend', icon:'fa-paper-plane', label:'Send bill image on WhatsApp (API)', type:'officialwa', when:()=>WA.enabled, confirm:'Send this bill image to the customer on WhatsApp?', confirmText:'The official WhatsApp Business API sends the image using your approved template.', gate:{page:'invoices',perm:'v'}},
           {k:'mailbill', icon:'fa-envelope', label:'Email bill (PDF)', type:'fn', fn:'sendInvoiceEmail', args:r=>[r.id], when:r=>!!((((LK && LK.customers) || []).find(o => String(o.id) === String(r.customer_id)) || {}).email), confirm:'Email this bill to the customer?', gate:{page:'invoices',perm:'v'}},
           {k:'pdfbill', icon:'fa-file-image', label:'Send Bill Image / PNG on WhatsApp', type:'billpdf'},
           {k:'print', icon:'fa-print', label:'Print Invoice', type:'print', doc:'invoice'}
@@ -5879,6 +5892,13 @@
         if (a.type === 'print') { printDoc(a.doc, row, lk); return; }
         if (a.type === 'receipt') { sendReceiptWA(row, currentUser, lk); return; }
         if (a.type === 'billpdf') { const nm = custName(lk, row.customer_id); pdfToWhatsApp('invoice', row.id, custPhone(lk, row.customer_id), nm, null, currentUser); return; }
+        if (a.type === 'officialwa') {
+          const send = () => sendOfficialWhatsApp('invoice', row.id, currentUser).then(r => {
+            Swal.fire({ icon:r && r.success ? 'success' : 'error', title:r && r.success ? 'Sent' : 'Not sent', text:(r && r.message) || 'Failed' });
+          }).catch(e => Swal.fire({ icon:'error', title:'Not sent', text:e.message }));
+          a.confirm ? Swal.fire({ icon:'question', title:a.confirm, text:a.confirmText || '', showCancelButton:true, confirmButtonText:'Send' }).then(res => { if (res.isConfirmed) send(); }) : send();
+          return;
+        }
         if (a.type === 'set') {
           const apply = () => {
             mutate(d => (d && d.data) ? { ...d, data: d.data.map(x => String(x.id) === String(row.id) ? { ...x, [a.field]: a.value } : x) } : d, false);
@@ -6325,12 +6345,16 @@
       const [f, setF] = useState(null);
       const [busy, setBusy] = useState(false);
       const [help, setHelp] = useState(false);
-      useEffect(() => { if (c && !f) setF({ phone_id:c.phone_id, token:'', template:c.template, receipt_template:c.receipt_template, lang:c.lang, auto:c.auto }); }, [c]);
+      useEffect(() => { if (c && !f) setF({ phone_id:c.phone_id, token:'', template:c.template, receipt_template:c.receipt_template, lang:c.lang, auto:c.auto, number:c.number || '' }); }, [c]);
       if (!c || !f) return <div className="lte-card"><div className="lte-card-head"><i className="fab fa-whatsapp"></i> WhatsApp Business API</div><div className="lte-card-body"><TableSkeleton rows={2} columns={2} /></div></div>;
       const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
       const done = (r) => { setBusy(false); Swal.fire({ icon:(r && r.success) ? 'success' : 'error', title:(r && r.success) ? 'WhatsApp' : 'Not saved', text:(r && r.message) || 'Failed' }); if (r && r.success) { mutate(); swrMutate('lookups'); setF({ ...f, token:'' }); } };
       const save = () => { setBusy(true); gsRun('saveWhatsAppConfig', currentUser, f).then(done).catch(e => done({ message:e.message })); };
-      const test = () => { setBusy(true); gsRun('testWhatsApp', currentUser).then(done).catch(e => done({ message:e.message })); };
+      const test = () => { setBusy(true); gsRun('getWhatsAppConfig', currentUser).then(r => {
+        done(r && r.success && r.data && r.data.token_saved
+          ? { success:true, message:'Credentials are stored securely. Send one test invoice or receipt to validate the approved Meta template.' }
+          : { success:false, message:'Save a Phone Number ID and permanent access token first.' });
+      }).catch(e => done({ message:e.message })); };
       const disconnect = () => Swal.fire({ icon:'warning', title:'Disconnect WhatsApp?', text:'Bills will no longer be sent through the API.', showCancelButton:true, confirmButtonColor:'#ea4335', confirmButtonText:'Disconnect' })
         .then(res => { if (res.isConfirmed) { setBusy(true); gsRun('saveWhatsAppConfig', currentUser, { disconnect:true }).then(r => { done(r); setF({ phone_id:'', token:'', template:'invoice_bill', lang:'en', auto:false }); }); } });
       return (
@@ -6344,6 +6368,7 @@
               <div className="form-group"><label>Bill template name</label><input value={f.template} onChange={set('template')} /></div>
               <div className="form-group"><label>Receipt template name</label><input value={f.receipt_template || ''} onChange={set('receipt_template')} /></div>
               <div className="form-group"><label>Template language code</label><input value={f.lang} onChange={set('lang')} placeholder="en" /></div>
+              <div className="form-group"><label>Business WhatsApp number (label only)</label><input value={f.number || ''} onChange={set('number')} placeholder="e.g. +91 98765 43210" /></div>
             </div>
             <label style={{ display:'flex', alignItems:'center', gap:8, margin:'0 0 14px', fontSize:14 }}><input type="checkbox" checked={!!f.auto} onChange={set('auto')} style={{ width:18, height:18 }} /> Skip the question and <b>send every new bill automatically</b> (optional — leave unticked to be asked each time)</label>
             <p style={{ fontSize:13, color:'#666', marginBottom:12 }}>By default, after saving an invoice you are asked <i>"Send this bill on WhatsApp?"</i>. You can also send any bill later with the <i className="fas fa-paper-plane"></i> button on the Invoices page.</p>
@@ -6359,9 +6384,9 @@
                   <li>Go to <b>developers.facebook.com</b> → My Apps → <b>Create app</b> → type <b>Business</b> → add the <b>WhatsApp</b> product.</li>
                   <li>In <b>WhatsApp → API Setup</b>, add and verify your business phone number. Copy its <b>Phone number ID</b>.</li>
                   <li>Create a permanent token: <b>business.facebook.com → Settings → System users</b> → add a system user (Admin) → <b>Add assets</b> → your app → <b>Generate token</b> with permissions <code>whatsapp_business_messaging</code> and <code>whatsapp_business_management</code>.</li>
-                  <li>In <b>WhatsApp Manager → Message templates → Create template</b>: category <b>Utility</b>, name <code>invoice_bill</code>, language English (<code>en</code>), <b>Header: Document</b>, Body:<br />
+                  <li>In <b>WhatsApp Manager → Message templates → Create template</b>: category <b>Utility</b>, name <code>invoice_bill</code>, language English (<code>en</code>), <b>Header: Image</b>, Body:<br />
                     <code>Hello {'{{1}}'}, thank you for your purchase. Your bill {'{{2}}'} for {'{{3}}'} is attached.</code><br />Submit it and wait for <b>Approved</b> (usually minutes).<br />
-                    For payment receipts create a second template the same way: name <code>payment_receipt</code>, <b>Header: Document</b>, Body:<br />
+                    For payment receipts create a second template the same way: name <code>payment_receipt</code>, <b>Header: Image</b>, Body:<br />
                     <code>Hello {'{{1}}'}, we have received your payment. Receipt {'{{2}}'} for {'{{3}}'} is attached. Thank you!</code></li>
                   <li>Paste the Phone number ID and token above, keep template <code>invoice_bill</code> / <code>en</code>, tick auto-send if you want, and click <b>Save & connect</b>.</li>
                 </ol>
