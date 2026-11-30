@@ -1671,7 +1671,61 @@
       complaints: 'complaints', calls: 'call_logs', leads: 'leads', equipment: 'equipment',
       collections: 'collection_runs', notifications: 'notifications'
     };
+    const CHILD_MAP = {
+      allocations:      { table:'payment_allocations',   parentCol:'payment_id' },
+      expense_payments: { table:'expense_payments',      parentCol:'expense_id' },
+      attachments:      { table:'complaint_attachments', parentCol:'complaint_id' },
+      documents:        { table:'customer_documents',    parentCol:'customer_id' },
+      visits:           { table:'collection_visits',     parentCol:'collection_run_id' }
+    };
+    const TBL_COLS = {
+      areas:        ['name','city','description','status','country'],
+      packages:     ['name','speed_mbps','price','billing_cycle','description','status'],
+      customers:    ['customer_code','full_name','phone','phone_norm','email','cnic','address','area_id','package_id','installation_date','monthly_due_day','ip_address','mac_address','connection_status','opening_balance','previous_balance','current_balance','notes'],
+      invoices:     ['invoice_number','customer_id','package_id','billing_month','amount','discount','tax','total','previous_balance','due_date','status','paid_amount','balance','items'],
+      payments:     ['receipt_number','slip_code','invoice_id','customer_id','amount','payment_method','payment_date','collected_by','reference_number','notes'],
+      expenses:     ['expense_date','category','description','amount','paid_by','receipt_image','notes'],
+      vendors:      ['vendor_code','vendor_name','contact_person','phone','email','address','city','opening_balance','current_balance','status','notes'],
+      banks:        ['account_name','account_title','bank_name','branch_name','account_number','iban','account_type','currency','opening_balance','current_balance','is_default','status','notes'],
+      complaints:   ['ticket_number','customer_id','subject','description','priority','status','assigned_to','resolution','resolved_at'],
+      calls:        ['customer_id','invoice_id','called_by','call_date','outcome','promised_date','notes'],
+      leads:        ['full_name','phone','alternate_phone','email','address','area_id','package_interested_id','source','status','priority','owner_user_id','expected_install_date','quote_amount','next_followup_date','notes'],
+      equipment:    ['type','brand','model','serial','mac','status','assigned_to_customer_id','assigned_at','purchase_cost','purchase_date','vendor_name','location','notes'],
+      collections:  ['collector_user_id','collection_date','opening_balance','total_collected_cash','total_collected_online','total_expenses_paid','closing_balance','deposited_to_bank_amount','deposit_date','deposit_reference','status','notes'],
+      notifications:['user_id','title','message','type','is_read','link'],
+      allocations:     ['payment_id','invoice_id','amount'],
+      expense_payments:['expense_id','amount','payment_date','payment_method','reference','notes','created_by_user_id'],
+      attachments:     ['complaint_id','file_path','original_name','uploaded_by'],
+      documents:       ['customer_id','doc_type','file_path','original_name','uploaded_by'],
+      visits:          ['collection_run_id','customer_id','visit_date','outcome','amount_collected','payment_method','promised_amount','promised_date','notes']
+    };
+    const FK_COLS = new Set(['area_id','package_id','customer_id','invoice_id','package_interested_id','assigned_to_customer_id','payment_id','expense_id','complaint_id','collection_run_id','monthly_due_day']);
+    const NUM_COLS = new Set(['speed_mbps','price','opening_balance','previous_balance','current_balance','amount','discount','tax','total','paid_amount','balance','purchase_cost','quote_amount','total_collected_cash','total_collected_online','total_expenses_paid','closing_balance','deposited_to_bank_amount','amount_collected','promised_amount']);
+    const DATE_COLS = new Set(['installation_date','due_date','payment_date','expense_date','resolved_at','call_date','promised_date','expected_install_date','next_followup_date','assigned_at','purchase_date','collection_date','deposit_date','visit_date']);
+    const BOOL_COLS = new Set(['is_default','is_read']);
     const CODE_PREFIX = { customers: ['customer_code','CUS'], invoices: ['invoice_number','INV'], payments: ['receipt_number','RCP'], vendors: ['vendor_code','VEN'], complaints: ['ticket_number','TKT'] };
+    const cleanRow = (key, raw) => {
+      const allowed = TBL_COLS[key] || [];
+      const out = {};
+      allowed.forEach(col => {
+        if (!raw || raw[col] === undefined) return;
+        let v = raw[col];
+        if (FK_COLS.has(col)) { out[col] = (v === '' || v === null) ? null : (Number(v) || null); }
+        else if (NUM_COLS.has(col)) { out[col] = (v === '' || v === null) ? (col === 'promised_amount' || col === 'quote_amount' ? null : 0) : (Math.round((Number(v) || 0) * 100) / 100); }
+        else if (DATE_COLS.has(col)) { out[col] = (v === '' || v === null) ? null : String(v); }
+        else if (BOOL_COLS.has(col)) { out[col] = (v === true || v === 1 || v === '1' || v === 'true'); }
+        else if (col === 'items') { out[col] = typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch(e){ return []; } })() : (v || []); }
+        else { out[col] = v === null ? '' : String(v); }
+      });
+      if (key === 'customers' && out.phone !== undefined) {
+        const d = String(out.phone || '').replace(/\D/g, '');
+        out.phone_norm = d.length >= 7 ? d.slice(-10) : '';
+      }
+      return out;
+    };
+    const sbLog = (tid, user, action, details) => {
+      try { sb.from('activity_logs').insert({ tenant_id: tid, username: user || 'system', action: String(action), details: String(details || '') }).then(() => {}); } catch (e) {}
+    };
     const DEFAULT_PERMS = {
       dashboard:{v:1,a:1,e:1,d:1}, customers:{v:1,a:1,e:1,d:1}, areas:{v:1,a:1,e:1,d:1}, packages:{v:1,a:1,e:1,d:1},
       equipment:{v:1,a:1,e:1,d:1}, leads:{v:1,a:1,e:1,d:1}, complaints:{v:1,a:1,e:1,d:1}, calls:{v:1,a:1,e:1,d:1},
@@ -1822,37 +1876,195 @@
           if (error) return { success: false, message: error.message };
           return { success: true, data: data || [] };
         }
+        const checkUnique = async (key, obj, excludeId) => {
+          const rules = {
+            customers: [{ col: obj.phone_norm ? 'phone_norm' : null, val: obj.phone_norm, label: 'Phone number' }, { col: 'customer_code', val: obj.customer_code, label: 'Customer Code' }],
+            payments: [{ col: 'slip_code', val: obj.slip_code, label: 'Slip Code' }, { col: 'reference_number', val: obj.reference_number, label: 'Payment ID / Reference' }],
+            invoices: [{ col: 'invoice_number', val: obj.invoice_number, label: 'Invoice #' }],
+            vendors: [{ col: 'vendor_code', val: obj.vendor_code, label: 'Vendor Code' }],
+            complaints: [{ col: 'ticket_number', val: obj.ticket_number, label: 'Ticket #' }],
+            equipment: [{ col: 'serial', val: obj.serial, label: 'Serial #' }]
+          }[key] || [];
+          const tbl = TBL_MAP[key];
+          for (const r of rules) {
+            if (!r.col || !String(r.val || '').trim()) continue;
+            let q = sb.from(tbl).select('id').eq('tenant_id', tid).eq('is_deleted', false).eq(r.col, String(r.val).trim()).limit(1);
+            if (excludeId != null) q = q.neq('id', excludeId);
+            const { data } = await q;
+            if (data && data.length) return { success: false, duplicate: true, message: `${r.label} "${r.val}" already exists. Duplicates are not allowed.` };
+          }
+          return null;
+        };
+        const afterMoneyWrite = async (key) => {
+          if (key !== 'customers' && key !== 'invoices' && key !== 'payments') return;
+          const { error: rpcErr } = await sb.rpc('recalc_tenant_balances', { p_tid: tid });
+          if (!rpcErr) return;
+          // Fallback in-JS balance sync if migration 003 hasn't been applied yet
+          const today = new Date().toISOString().slice(0, 10), month = today.slice(0, 7);
+          const [cR, iR, pR] = await Promise.all([
+            sb.from('customers').select('id,opening_balance').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('invoices').select('id,customer_id,total,due_date,billing_month').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('payments').select('id,customer_id,invoice_id,amount,payment_date').eq('tenant_id', tid).eq('is_deleted', false)
+          ]);
+          const invs = iR.data || [], pays = pR.data || [], custs = cR.data || [];
+          const paidInv = {}, paidCust = {}, paidPrev = {}, billed = {}, billedPrev = {};
+          pays.forEach(p => {
+            const amt = Number(p.amount) || 0;
+            if (p.invoice_id) paidInv[String(p.invoice_id)] = (paidInv[String(p.invoice_id)] || 0) + amt;
+            if (p.customer_id) {
+              const cid = String(p.customer_id);
+              paidCust[cid] = (paidCust[cid] || 0) + amt;
+              if (String(p.payment_date || '').slice(0, 7) < month) paidPrev[cid] = (paidPrev[cid] || 0) + amt;
+            }
+          });
+          await Promise.all(invs.map(i => {
+            const tot = Number(i.total) || 0, pd = Math.round((paidInv[String(i.id)] || 0) * 100) / 100;
+            const bal = Math.max(0, Math.round((tot - pd) * 100) / 100);
+            let st = pd <= 0.009 ? 'unpaid' : (bal > 0.009 ? 'partial' : 'paid');
+            if (st !== 'paid' && i.due_date && String(i.due_date).slice(0, 10) < today) st = 'overdue';
+            if (i.customer_id) {
+              const cid = String(i.customer_id);
+              billed[cid] = (billed[cid] || 0) + tot;
+              if (String(i.billing_month || '').slice(0, 7) < month) billedPrev[cid] = (billedPrev[cid] || 0) + tot;
+            }
+            return sb.from('invoices').update({ paid_amount: pd, balance: bal, status: st }).eq('id', i.id);
+          }));
+          await Promise.all(custs.map(c => {
+            const cid = String(c.id), op = Number(c.opening_balance) || 0;
+            const cur = Math.round((op + (billed[cid] || 0) - (paidCust[cid] || 0)) * 100) / 100;
+            const prev = Math.max(0, Math.round((op + (billedPrev[cid] || 0) - (paidPrev[cid] || 0)) * 100) / 100);
+            return sb.from('customers').update({ current_balance: cur, previous_balance: prev }).eq('id', c.id);
+          }));
+        };
+        const createBillWithPayment = async (rawObj) => {
+          const bill = rawObj.__bill || {};
+          const today = new Date().toISOString().slice(0, 10), month = today.slice(0, 7);
+          const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+          const pctAmt = (v, base) => { const t = String(v == null ? '' : v).trim(); return /%$/.test(t) ? round2(base * (Number(t.replace('%', '')) || 0) / 100) : round2(Number(t) || 0); };
+          const payObj = cleanRow('payments', rawObj);
+          const dup = await checkUnique('payments', payObj, null);
+          if (dup) return dup;
+          let newCust = false;
+          if (!payObj.customer_id && bill.new_customer) {
+            const nc = bill.new_customer, p10 = String(nc.phone || '').replace(/\D/g, '').slice(-10);
+            if (p10.length !== 10) return { success: false, message: 'Enter the customer\'s 10-digit phone number' };
+            const { data: ex } = await sb.from('customers').select('id').eq('tenant_id', tid).eq('is_deleted', false).eq('phone_norm', p10).limit(1).maybeSingle();
+            if (ex) payObj.customer_id = ex.id;
+            else {
+              const custPayload = cleanRow('customers', {
+                customer_code: 'CUS-' + String(Date.now()).slice(-5),
+                full_name: String(nc.name || '').trim().slice(0, 80) || ('Walk-in ' + p10.slice(-4)),
+                phone: String(nc.phone).trim(), connection_status: 'active', installation_date: today, opening_balance: 0, notes: 'Added at billing'
+              });
+              const { data: cr, error: ce } = await sb.from('customers').insert({ ...custPayload, tenant_id: tid }).select().single();
+              if (ce) return { success: false, message: ce.message };
+              payObj.customer_id = cr.id; newCust = true;
+            }
+          }
+          if (!payObj.customer_id) return { success: false, message: 'Enter the customer\'s phone number or select a customer' };
+          const items = (bill.items || []).map(it => ({
+            product_id: String(it.product_id || ''), name: String(it.name || '').trim().slice(0, 120),
+            qty: Math.max(0, Number(it.qty) || 0), price: round2(Number(it.price) || 0)
+          })).filter(it => it.name && it.qty > 0);
+          if (!items.length) return { success: false, message: 'Add at least one item to the bill' };
+
+          // Match or save new products
+          const { data: pkgs } = await sb.from('packages').select('id,name').eq('tenant_id', tid).eq('is_deleted', false);
+          const known = {}; (pkgs || []).forEach(p => { known[String(p.name).toLowerCase()] = p.id; });
+          for (const it of items) {
+            if (it.product_id) continue;
+            if (known[it.name.toLowerCase()]) { it.product_id = String(known[it.name.toLowerCase()]); continue; }
+            if (bill.saveNew) {
+              const { data: np } = await sb.from('packages').insert({ tenant_id: tid, name: it.name, price: it.price, billing_cycle: 'one_time', status: 'active' }).select().single();
+              if (np) { it.product_id = String(np.id); known[it.name.toLowerCase()] = np.id; }
+            }
+          }
+          const subtotal = round2(items.reduce((a, it) => a + it.qty * it.price, 0));
+          const discount = pctAmt(bill.discount, subtotal);
+          const tax = pctAmt(bill.tax, round2(subtotal - discount));
+          const total = round2(subtotal - discount + tax);
+          const { data: custRow } = await sb.from('customers').select('*').eq('tenant_id', tid).eq('id', payObj.customer_id).maybeSingle();
+          const invNo = 'INV-' + String(Date.now()).slice(-5);
+          const invPayload = cleanRow('invoices', {
+            invoice_number: invNo, customer_id: payObj.customer_id, package_id: items[0].product_id || null,
+            billing_month: month, amount: subtotal, discount, tax, total,
+            previous_balance: round2((custRow && custRow.current_balance) || 0),
+            due_date: payObj.payment_date || today, status: 'unpaid', paid_amount: 0, balance: total, items
+          });
+          const { data: inv, error: ie } = await sb.from('invoices').insert({ ...invPayload, tenant_id: tid }).select().single();
+          if (ie) return { success: false, message: ie.message };
+          queueSheetsBackup(tid, 'invoices', 'upsert', inv.id, inv);
+
+          let payId = null;
+          if ((Number(payObj.amount) || 0) > 0) {
+            payObj.invoice_id = inv.id;
+            if (!payObj.receipt_number) payObj.receipt_number = 'RCP-' + String(Date.now()).slice(-5);
+            if (!payObj.payment_date) payObj.payment_date = today;
+            const { data: pr, error: pe } = await sb.from('payments').insert({ ...payObj, tenant_id: tid }).select().single();
+            if (pe) return { success: false, message: 'Bill ' + inv.invoice_number + ' created, but payment failed: ' + pe.message };
+            payId = pr.id;
+            queueSheetsBackup(tid, 'payments', 'upsert', pr.id, pr);
+          }
+          await afterMoneyWrite('payments');
+          sbLog(tid, s.username, 'Bill Created', inv.invoice_number + (payId ? ' + Payment' : ''));
+          return {
+            success: true, id: payId, invoice_id: inv.id, invoice_number: inv.invoice_number, total,
+            customer_id: payObj.customer_id, new_customer: newCust,
+            customer_phone: (custRow && custRow.phone) || '', customer_name: (custRow && custRow.full_name) || '', customer_email: (custRow && custRow.email) || '',
+            message: 'Bill ' + inv.invoice_number + ' created' + (payId ? ' and payment recorded' : ' (no payment received yet)') + (newCust ? ' · new customer added' : '')
+          };
+        };
         if (fn === 'tblInsert') {
-          const key = args[1], rawObj = args[2];
+          const key = args[1], rawObj = args[2] || {};
+          if (key === 'payments' && rawObj.__bill) return await createBillWithPayment(rawObj);
           const tbl = TBL_MAP[key];
           if (!tbl) return { success: false, message: 'Unknown table: ' + key };
-          const obj = { ...(rawObj || {}), tenant_id: tid };
-          delete obj.id;
+          const obj = cleanRow(key, rawObj);
           if (CODE_PREFIX[key]) {
             const [col, pref] = CODE_PREFIX[key];
             if (!obj[col]) obj[col] = pref + '-' + String(Date.now()).slice(-5);
           }
-          if (key === 'customers' && obj.phone) obj.phone_norm = String(obj.phone).replace(/\D/g, '').slice(-10);
           if (key === 'invoices') {
+            if (obj.previous_balance === undefined && obj.customer_id) {
+              const { data: c } = await sb.from('customers').select('current_balance').eq('tenant_id', tid).eq('id', obj.customer_id).maybeSingle();
+              obj.previous_balance = c ? (Math.round((Number(c.current_balance)||0)*100)/100) : 0;
+            }
             obj.total = Math.round(((Number(obj.amount)||0) - (Number(obj.discount)||0) + (Number(obj.tax)||0)) * 100) / 100;
             obj.balance = Math.round((obj.total - (Number(obj.paid_amount)||0)) * 100) / 100;
           }
-          const { data, error } = await sb.from(tbl).insert(obj).select().single();
+          if (key === 'collections') {
+            obj.closing_balance = Math.round(((Number(obj.opening_balance)||0) + (Number(obj.total_collected_cash)||0) + (Number(obj.total_collected_online)||0) - (Number(obj.total_expenses_paid)||0) - (Number(obj.deposited_to_bank_amount)||0)) * 100) / 100;
+          }
+          const dup = await checkUnique(key, obj, null);
+          if (dup) return dup;
+          const { data, error } = await sb.from(tbl).insert({ ...obj, tenant_id: tid }).select().single();
           if (error) return { success: false, message: error.message };
+          await afterMoneyWrite(key);
+          sbLog(tid, s.username, key + ' Added', '#' + data.id);
           queueSheetsBackup(tid, tbl, 'upsert', data.id, data);
-          return { success: true, id: data.id, data };
+          return { success: true, id: data.id, data, message: 'Saved successfully!' };
         }
         if (fn === 'tblUpdate') {
-          const key = args[1], id = args[2], rawObj = args[3];
+          const key = args[1], id = args[2], rawObj = args[3] || {};
           const tbl = TBL_MAP[key];
           if (!tbl) return { success: false, message: 'Unknown table: ' + key };
-          const obj = { ...(rawObj || {}), updated_at: new Date().toISOString() };
-          delete obj.id; delete obj.tenant_id;
-          if (key === 'customers' && obj.phone) obj.phone_norm = String(obj.phone).replace(/\D/g, '').slice(-10);
+          const obj = cleanRow(key, rawObj);
+          obj.updated_at = new Date().toISOString();
+          if (key === 'invoices' && (obj.amount !== undefined || obj.discount !== undefined || obj.tax !== undefined)) {
+            const { data: cur } = await sb.from('invoices').select('amount,discount,tax,paid_amount').eq('tenant_id', tid).eq('id', id).maybeSingle();
+            const a = obj.amount !== undefined ? obj.amount : (cur ? Number(cur.amount) : 0);
+            const d = obj.discount !== undefined ? obj.discount : (cur ? Number(cur.discount) : 0);
+            const tx = obj.tax !== undefined ? obj.tax : (cur ? Number(cur.tax) : 0);
+            obj.total = Math.round((a - d + tx) * 100) / 100;
+          }
+          const dup = await checkUnique(key, obj, id);
+          if (dup) return dup;
           const { data, error } = await sb.from(tbl).update(obj).eq('tenant_id', tid).eq('id', id).select().single();
           if (error) return { success: false, message: error.message };
+          await afterMoneyWrite(key);
+          sbLog(tid, s.username, key + ' Updated', '#' + id);
           queueSheetsBackup(tid, tbl, 'upsert', id, data);
-          return { success: true, data };
+          return { success: true, data, message: 'Updated successfully!' };
         }
         if (fn === 'tblDelete') {
           const key = args[1], id = args[2];
@@ -1860,8 +2072,10 @@
           if (!tbl) return { success: false, message: 'Unknown table: ' + key };
           const { error } = await sb.from(tbl).update({ is_deleted: true, updated_at: new Date().toISOString() }).eq('tenant_id', tid).eq('id', id);
           if (error) return { success: false, message: error.message };
+          await afterMoneyWrite(key);
+          sbLog(tid, s.username, key + ' Deleted', '#' + id);
           queueSheetsBackup(tid, tbl, 'delete', id, { id });
-          return { success: true };
+          return { success: true, message: 'Deleted successfully!' };
         }
         if (fn === 'getDashboardStats') {
           const [cR, iR, pR, tR, lR] = await Promise.all([
@@ -1909,8 +2123,8 @@
           const [aR, pR, cR, iR, vR, bR, uR, tsR] = await Promise.all([
             sb.from('areas').select('id,name,city').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('packages').select('id,name,speed_mbps,price,billing_cycle').eq('tenant_id', tid).eq('is_deleted', false),
-            sb.from('customers').select('id,customer_code,full_name,phone,area_id,package_id,current_balance').eq('tenant_id', tid).eq('is_deleted', false),
-            sb.from('invoices').select('id,invoice_number,customer_id,billing_month,balance,due_date').eq('tenant_id', tid).eq('is_deleted', false).gt('balance', 0.009),
+            sb.from('customers').select('id,customer_code,full_name,phone,email,area_id,package_id,previous_balance,current_balance,connection_status').eq('tenant_id', tid).eq('is_deleted', false),
+            sb.from('invoices').select('id,invoice_number,customer_id,billing_month,total,balance,due_date').eq('tenant_id', tid).eq('is_deleted', false).gt('balance', 0.009),
             sb.from('vendors').select('id,vendor_name').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('bank_accounts').select('id,bank_name,account_number').eq('tenant_id', tid).eq('is_deleted', false),
             sb.from('crm_users').select('username,full_name,role').eq('tenant_id', tid).eq('is_deleted', false).eq('status', 'Active'),
@@ -1921,12 +2135,12 @@
             success: true,
             data: {
               areas: (aR.data || []).map(a => ({ id: a.id, label: a.name + (a.city ? ' · ' + a.city : ''), name: a.name, city: a.city })),
-              packages: (pR.data || []).map(p => ({ id: p.id, label: p.name, name: p.name, speed_mbps: p.speed_mbps, price: p.price, billing_cycle: p.billing_cycle })),
-              customers: (cR.data || []).map(c => ({ id: c.id, label: (c.customer_code ? c.customer_code + ' · ' : '') + c.full_name, full_name: c.full_name, phone: c.phone, area_id: c.area_id, package_id: c.package_id, current_balance: c.current_balance })),
-              invoices: (iR.data || []).map(i => ({ id: i.id, label: i.invoice_number, customer_id: i.customer_id, billing_month: i.billing_month, balance: i.balance, due_date: i.due_date })),
+              packages: (pR.data || []).map(p => ({ id: p.id, label: (p.name || '') + ((Number(p.speed_mbps)||0) > 0 ? ' · ' + p.speed_mbps + ' Mbps' : '') + ' · ₹' + (Number(p.price)||0), name: p.name, speed: Number(p.speed_mbps)||0, speed_mbps: Number(p.speed_mbps)||0, price: Number(p.price)||0, cycle: p.billing_cycle || 'monthly', billing_cycle: p.billing_cycle || 'monthly' })),
+              customers: (cR.data || []).map(c => ({ id: c.id, label: (c.customer_code ? c.customer_code + ' · ' : '') + c.full_name + (c.phone ? ' · ' + c.phone : ''), name: c.full_name, full_name: c.full_name, phone: c.phone || '', email: c.email || '', area_id: c.area_id || '', package_id: c.package_id || '', balance: Number(c.current_balance)||0, previous: Number(c.previous_balance)||0, current_balance: Number(c.current_balance)||0, status: c.connection_status || '' })),
+              invoices: (iR.data || []).map(i => ({ id: i.id, label: i.invoice_number + ' · ' + i.billing_month + ' · ₹' + (Number(i.balance)||0) + ' due', customer_id: i.customer_id, billing_month: i.billing_month, balance: Number(i.balance)||0, total: Number(i.total)||0, due_date: i.due_date ? String(i.due_date).slice(0,10) : '' })),
               vendors: (vR.data || []).map(v => ({ id: v.id, label: v.vendor_name })),
               banks: (bR.data || []).map(b => ({ id: b.id, label: b.bank_name + (b.account_number ? ' · ' + b.account_number : '') })),
-              users: (uR.data || []).map(u => ({ id: u.username, label: u.full_name || u.username, role: u.role })),
+              users: (uR.data || []).map(u => ({ id: u.username, label: u.username + ' (' + u.role + ')', role: u.role })),
               company: ts.settings || {},
               whatsapp: { enabled: !!(wa.phone_id && wa.token), auto: !!(wa.auto && wa.phone_id && wa.token) }
             }
@@ -2067,6 +2281,8 @@
           if (toInsert.length) {
             const { error } = await sb.from('invoices').insert(toInsert);
             if (error) return { success: false, message: error.message };
+            await sb.rpc('recalc_tenant_balances', { p_tid: tid });
+            sbLog(tid, s.username, 'Invoices Generated', `${month} · ${toInsert.length} created, ${skipped} skipped`);
             queueSheetsBackup(tid, 'invoices', 'full_snapshot', null, { month, count: toInsert.length });
           }
           return { success: true, count: toInsert.length, skipped, message: `Generated ${toInsert.length} invoice(s) for ${month}` + (skipped ? ` · ${skipped} already billed` : '') + (noPrice ? ` · ${noPrice} without priced plan` : '') };
@@ -2346,11 +2562,42 @@
             phone: (cust && cust.phone) || ''
           };
         }
-        if (fn === 'childRead' || fn === 'childInsert' || fn === 'childDelete') {
-          return { success: true, data: [] };
+        if (fn === 'childRead') {
+          const [, key, parentId] = args;
+          const spec = CHILD_MAP[key];
+          if (!spec) return { success: false, message: 'Unknown table' };
+          const { data, error } = await sb.from(spec.table).select('*').eq('tenant_id', tid).eq(spec.parentCol, parentId).eq('is_deleted', false).order('id', { ascending: false });
+          if (error) return { success: false, message: error.message };
+          return { success: true, data: data || [] };
+        }
+        if (fn === 'childInsert') {
+          const [, key, parentId, rawObj] = args;
+          const spec = CHILD_MAP[key];
+          if (!spec) return { success: false, message: 'Unknown table' };
+          const obj = cleanRow(key, { ...(rawObj || {}), [spec.parentCol]: parentId, uploaded_by: s.username, created_by_user_id: s.username });
+          const { data, error } = await sb.from(spec.table).insert({ ...obj, tenant_id: tid }).select().single();
+          if (error) return { success: false, message: error.message };
+          sbLog(tid, s.username, key + ' Added', spec.parentCol + ' #' + parentId);
+          return { success: true, id: data.id, data, message: 'Saved successfully!' };
+        }
+        if (fn === 'childDelete') {
+          const [, key, id] = args;
+          const spec = CHILD_MAP[key];
+          if (!spec) return { success: false, message: 'Unknown table' };
+          const { error } = await sb.from(spec.table).update({ is_deleted: true }).eq('tenant_id', tid).eq('id', id);
+          if (error) return { success: false, message: error.message };
+          return { success: true, message: 'Removed' };
+        }
+        if (fn === 'pdfFile') {
+          const [, kind, id] = args;
+          const k = (kind === 'rcp' || kind === 'receipt') ? 'rcp' : 'inv';
+          window.open('https://crm.armedias.com/b?co=' + encodeURIComponent(tid) + '&k=' + k + '&id=' + id, '_blank');
+          return { success: true, opened: true };
         }
         if (fn === 'recalcAllBalances') {
-          return { success: true, message: 'Balances are up to date' };
+          await sb.rpc('recalc_tenant_balances', { p_tid: tid });
+          sbLog(tid, s.username, 'Balances Recalculated', 'Full ledger rebuild');
+          return { success: true, message: 'All balances recalculated.' };
         }
         if (fn === 'syncBackupToSheets') {
           queueSheetsBackup(tid, 'all', 'full_snapshot', null, { triggered_by: s.username, at: new Date().toISOString() });
@@ -4153,7 +4400,7 @@
             if (res.isConfirmed) { if (telDigits(phone)) window.open(waLink(phone, msg), '_blank'); else Swal.fire({ icon:'info', title:'No phone number', text:'Add the customer\'s phone number first.' }); }
             else if (res.isDenied) {
               Swal.fire({ toast:true, position:'top-end', icon:'info', title:'Making PDF…', showConfirmButton:false, timer:2000 });
-              gsRun('pdfFile', currentUser, kind, id).then(f => { if (f && f.success) savePdf(b64ToFile(f.b64, f.name)); else Swal.fire({ icon:'error', title:'Error', text:(f && f.message) || 'Failed' }); });
+              gsRun('pdfFile', currentUser, kind, id).then(f => { if (f && f.opened) return; if (f && f.success) savePdf(b64ToFile(f.b64, f.name)); else Swal.fire({ icon:'error', title:'Error', text:(f && f.message) || 'Failed' }); });
             }
           });
       }).catch(err => Swal.fire({ icon:'error', title:'Error', text:err.message }));
