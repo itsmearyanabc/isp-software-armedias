@@ -455,9 +455,11 @@ ALTER TABLE public.api_keys ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.backup_sync_queue ENABLE ROW LEVEL SECURITY;
 
 -- Tenant isolation policies
+DROP POLICY IF EXISTS tenants_self_read ON public.tenants;
 CREATE POLICY tenants_self_read ON public.tenants
   FOR SELECT USING (tenant_id = public.my_tenant_id() AND NOT is_deleted);
 
+DROP POLICY IF EXISTS crm_users_tenant_iso ON public.crm_users;
 CREATE POLICY crm_users_tenant_iso ON public.crm_users
   FOR ALL USING (tenant_id = public.my_tenant_id())
   WITH CHECK (tenant_id = public.my_tenant_id());
